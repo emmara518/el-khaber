@@ -1,0 +1,32 @@
+name: production-uptime
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: API health
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 20 https://khabir-api.vercel.app/api/v1/health)
+          cat /tmp/health.json
+          test "$code" = "200"
+      - name: API readiness (database, migrations, schema)
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/ready.json -w '%{http_code}' --max-time 20 https://khabir-api.vercel.app/api/v1/ready)
+          cat /tmp/ready.json
+          test "$code" = "200"
+      - name: Release identity
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 20 https://khabir-api.vercel.app/api/v1/version | tee /tmp/version.json
+          grep -q 'rc5-e1793b0' /tmp/version.json
