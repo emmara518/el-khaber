@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nestjs",
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm --filter @khabir/shared-types build && pnpm --filter @khabir/shared-validation build && pnpm --filter @khabir/api exec prisma generate && pnpm --filter @khabir/api build"
+}

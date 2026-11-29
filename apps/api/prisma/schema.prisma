@@ -1,0 +1,1167 @@
+// Al-Khabir Prisma schema.
+// Source of truth for entities: docs/06_DATABASE.md and docs/07_API.md.
+// This file is the logical schema definition; physical migrations are
+// generated and applied via `prisma migrate dev` / `prisma migrate deploy`.
+
+generator client {
+  provider      = "prisma-client-js"
+  // Deployment (Railway/containers) runs a runtime whose detected OpenSSL
+  // differs from the build image; ship both engines so the client resolves.
+  // This affects only client binary generation — no model/DB change.
+  binaryTargets = ["native", "debian-openssl-1.1.x", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  // Supabase connection strategy: migrations run against the direct
+  // (non-pooled) connection because the Supabase pooler does not support
+  // DDL or advisory locks used by `prisma migrate`. The application
+  // runtime uses the pooled `DATABASE_URL`. Both values are managed via
+  // environment variables; nothing is hard-coded. See
+  // docs/adr/0004-supabase-postgres.md and docs/local-dev.md.
+  directUrl = env("DIRECT_URL")
+}
+
+// -----------------------------------------------------------------------------
+// End-user identity
+// -----------------------------------------------------------------------------
+// One primary application role per account (customer | technician | merchant).
+// Admin lives in a separate table (see `admin_users`) and is never
+// selectable via the public registration flow. Source: docs/01_PROJECT.md §2,
+// docs/06_DATABASE.md §2, docs/10_ENGINEERING_RULES.md §14.
+
+enum UserRole {
+  customer
+  technician
+  merchant
+}
+
+enum UserStatus {
+  active
+  suspended
+  pending
+  deleted
+}
+
+model User {
+  id                 String     @id @default(uuid()) @db.Uuid
+  // The constitution allows phone and/or email as the identifier.
+  // We support both; at least one must be present. Uniqueness is
+  // enforced per-field so the same value cannot be used twice.
+  phone              String?    @unique @db.VarChar(32)
+  email              String?    @unique @db.VarChar(254)
+  passwordHash       String     @map("password_hash") @db.VarChar(255)
+  role               UserRole
+  status             UserStatus @default(active)
+  // Bumped on security events (logout, password reset, suspension) to
+  // invalidate every previously issued access token immediately. The
+  // column name intentionally matches the Prisma field name (no @map)
+  // so migration SQL, schema, and client agree on "tokenVersion".
+  tokenVersion       Int        @default(0)
+  // Whether the user has verified the contact channel they registered with.
+  // Foundation field only; verification flow belongs to a later task.
+  phoneVerified      Boolean    @default(false) @map("phone_verified")
+  emailVerified      Boolean    @default(false) @map("email_verified")
+  // True after an authenticated email change until the new address is
+  // verified. Password reset is refused while pending, so a stolen access
+  // token cannot redirect recovery mail and take over the account.
+  emailChangePending Boolean    @default(false) @map("email_change_pending")
+  lastLoginAt        DateTime?  @map("last_login_at")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  refreshTokens              RefreshToken[]
+  passwordResetTokens        PasswordResetToken[]
+  emailVerificationTokens    EmailVerificationToken[]
+  signupVerificationTokens   SignupVerificationToken[]
+
+  // Domain back-relations (Task 10B). One role-specific profile per user.
+  customerProfile            CustomerProfile?
+  technicianProfile          TechnicianProfile?
+  merchantProfile            MerchantProfile?
+  locations                  Location[]
+  serviceRequests            ServiceRequest[]
+  requestStatusChanges       ServiceRequestStatusHistory[]
+  requestMediaUploads        ServiceRequestMedia[]
+  customerReviews            Review[]
+  conversationParticipations ConversationParticipant[]
+  initiatedConversations     Conversation[]                @relation("ConversationInitiator")
+  sentMessages               Message[]
+  favorites                  Favorite[]
+  subscriptions              Subscription[]
+  paymentSubmissions         PaymentSubmission[]
+  entitlementGrants          EntitlementGrant[]
+  notifications              Notification[]
+  notificationPreference     NotificationPreference?
+  auditLogEntries            AuditLog[]
+  kycSubmissions             KycSubmission[]
+
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+// -----------------------------------------------------------------------------
+// Rate limiting (shared store for multi-instance safety)
+// -----------------------------------------------------------------------------
+// Implements fixed-window rate limiting with atomic upserts. Keys are scoped
+// by (policy, identifier, ip) to support per-route policies (auth vs default).
+// Fail-closed: if the database is unavailable, requests are rejected.
+
+model RateLimitBucket {
+  id          String   @id @default(uuid()) @db.Uuid
+  policy      String   @db.VarChar(64) // e.g., "auth", "default"
+  identifier  String   @db.VarChar(255) // email/phone/IP composite
+  windowStart DateTime @map("window_start") @db.Timestamptz // Fixed window start
+  count       Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([policy, identifier, windowStart])
+  @@index([policy, identifier])
+  @@index([windowStart])
+  @@map("rate_limit_buckets")
+}
+
+// -----------------------------------------------------------------------------
+// Refresh tokens (hashed, rotated, revocable)
+// -----------------------------------------------------------------------------
+// Raw refresh tokens are never persisted. The server stores only the SHA-256
+// hash of the opaque token, its family id (for rotation/revocation), the
+// expiry, and the revocation state. Source: docs/07_API.md §4, §6, §10, §15
+// and docs/05_TECH_ARCHITECTURE.md §6, §11.
+
+model RefreshToken {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  // SHA-256 hash of the raw token. Unique by definition.
+  tokenHash     String    @unique @map("token_hash") @db.Char(64)
+  // A family groups a single login's rotation chain. When a token in a
+  // family is used to refresh, all other tokens in the family are
+  // revoked and a new token is issued in the same family. If a previously
+  // rotated token is presented (replay), the entire family is revoked.
+  familyId      String    @map("family_id") @db.Uuid
+  expiresAt     DateTime  @map("expires_at")
+  revokedAt     DateTime? @map("revoked_at")
+  // Why a token was revoked (rotation | logout | admin | family_replay).
+  revokedReason String?   @map("revoked_reason") @db.VarChar(32)
+  // Optional device/user-agent metadata. Not trusted for authorization.
+  userAgent     String?   @map("user_agent") @db.VarChar(512)
+  ipAddress     String?   @map("ip_address") @db.VarChar(64)
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// -----------------------------------------------------------------------------
+// Password reset tokens (one-time, short-lived)
+// -----------------------------------------------------------------------------
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
+// -----------------------------------------------------------------------------
+// Email-change verification tokens (one-time, short-lived)
+// -----------------------------------------------------------------------------
+// An authenticated email change is not trusted for password recovery until
+// the new address proves ownership. The token is stored hashed and is
+// bound to the exact new address, so a later email change cannot be
+// verified with an older link.
+
+model EmailVerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  newEmail  String    @map("new_email") @db.VarChar(254)
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("email_verification_tokens")
+}
+
+model SignupVerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  email     String    @db.VarChar(254)
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("signup_verification_tokens")
+}
+
+// -----------------------------------------------------------------------------
+// Admin identity (separate authority boundary)
+// -----------------------------------------------------------------------------
+// Admin is NOT one of the three end-user roles. Admin accounts are created
+// out-of-band (seed / direct DB) and have no public registration flow.
+// Source: docs/09_ADMIN.md §2, §3, §19 and docs/10_ENGINEERING_RULES.md §14.
+
+enum AdminRole {
+  super_admin
+  operations_admin
+  content_admin
+  support_admin
+  // docs/09_ADMIN.md permission matrix assigns plan/pricing management to
+  // Super/Finance. Required by the subscription administration scope
+  // (docs/08_SUBSCRIPTIONS.md §17) even though billing itself is deferred.
+  finance_admin
+}
+
+model AdminUser {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique @db.VarChar(254)
+  passwordHash String     @map("password_hash") @db.VarChar(255)
+  role         AdminRole
+  status       UserStatus @default(active)
+  // Same immediate-revocation mechanism as User.tokenVersion; the admin
+  // guard rejects admin JWTs whose tokenVersion lags the database.
+  tokenVersion Int        @default(0)
+  mfaSecretEncrypted String? @map("mfa_secret_encrypted") @db.Text
+  mfaEnabledAt DateTime?  @map("mfa_enabled_at")
+  mfaLastUsedCounter Int? @map("mfa_last_used_counter")
+  lastLoginAt  DateTime?  @map("last_login_at")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  refreshTokens          AdminRefreshToken[]
+  mfaRecoveryCodes       AdminMfaRecoveryCode[]
+  paymentReviewDecisions PaymentSubmission[]
+  entitlementGrantsGiven EntitlementGrant[]
+  auditLogEntries        AuditLog[]
+  kycReviews             KycSubmission[]     @relation("KycReviewedByAdmin")
+
+  @@index([role])
+  @@index([status])
+  @@map("admin_users")
+}
+
+model AdminRefreshToken {
+  id            String    @id @default(uuid()) @db.Uuid
+  adminId       String    @map("admin_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash") @db.Char(64)
+  familyId      String    @map("family_id") @db.Uuid
+  expiresAt     DateTime  @map("expires_at")
+  revokedAt     DateTime? @map("revoked_at")
+  revokedReason String?   @map("revoked_reason") @db.VarChar(32)
+  userAgent     String?   @map("user_agent") @db.VarChar(512)
+  ipAddress     String?   @map("ip_address") @db.VarChar(64)
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  admin AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("admin_refresh_tokens")
+}
+
+model AdminMfaRecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  adminId   String    @map("admin_id") @db.Uuid
+  codeHash  String    @unique @map("code_hash") @db.Char(64)
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  admin AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@map("admin_mfa_recovery_codes")
+}
+
+// =============================================================================
+// DOMAIN FOUNDATION (Task 10B)
+// Source of truth: docs/06_DATABASE.md, docs/07_API.md, docs/08_SUBSCRIPTIONS.md,
+// docs/09_ADMIN.md and the Task 10B CTO decisions:
+//   1. Fault publishing is a multi-state workflow (draft/review/published/
+//      archived). `is_active` is NOT stored as an independent authority.
+//   2. service_requests.problem_title stays in the domain and is OPTIONAL.
+//   3. Supabase is managed PostgreSQL/PostGIS only (ADR-0004).
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// Shared enums
+// -----------------------------------------------------------------------------
+
+// Verification state machine from docs/09_ADMIN.md §6.
+enum VerificationStatus {
+  pending
+  verified
+  rejected
+  suspended
+}
+
+// Technician serving state. docs/06_DATABASE.md names `availability_status`
+// but does not define values; the minimal set matching the mobile UI
+// (متاح اليوم / مشغول حاليًا) is used. Amendable by CTO decision.
+enum TechnicianAvailabilityStatus {
+  available
+  busy
+  unavailable
+}
+
+// Canonical service-request lifecycle from docs/07_API.md §22.
+// Rejection terminates as `cancelled` (Task 10B CTO rule 12).
+enum ServiceRequestStatus {
+  pending
+  accepted
+  on_the_way
+  in_progress
+  completed
+  cancelled
+  // Phase C approved lifecycle: technician rejection is a distinct terminal
+  // state (never `cancelled`). Reversible only by an audited Super Admin
+  // reopen to `pending` on the SAME request/technician/conversation.
+  rejected
+}
+
+// Fault Guide publishing workflow (Task 10B CTO decision 1, docs/09_ADMIN.md §8).
+enum FaultPublishStatus {
+  draft
+  review
+  published
+  archived
+}
+
+// Merchant product status. Preserves the current UI semantics
+// (active / suspended). No draft/deleted/archived states (Task 10B rule 17).
+enum ProductStatus {
+  active
+  suspended
+}
+
+// Canonical subscription states from docs/06_DATABASE.md §19
+// and docs/08_SUBSCRIPTIONS.md §8.
+enum SubscriptionStatus {
+  active
+  trialing
+  past_due
+  cancelled
+  expired
+  pending
+}
+
+enum MessageType {
+  text
+  image
+  file
+  system
+}
+
+// -----------------------------------------------------------------------------
+// Role profiles (users → one role-specific profile; identity is NOT duplicated)
+// -----------------------------------------------------------------------------
+
+model CustomerProfile {
+  id                  String   @id @default(uuid()) @db.Uuid
+  userId              String   @unique @map("user_id") @db.Uuid
+  // Names are optional: registration collects only contact + password;
+  // profiles are completed later from the app.
+  firstName           String?  @map("first_name") @db.VarChar(128)
+  lastName            String?  @map("last_name") @db.VarChar(128)
+  avatarUrl           String?  @map("avatar_url") @db.VarChar(512)
+  preferredLocationId String?  @map("preferred_location_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  preferredLocation Location? @relation(fields: [preferredLocationId], references: [id], onDelete: SetNull)
+
+  @@map("customer_profiles")
+}
+
+model TechnicianProfile {
+  id                     String                       @id @default(uuid()) @db.Uuid
+  userId                 String                       @unique @map("user_id") @db.Uuid
+  displayName            String?                      @map("display_name") @db.VarChar(255)
+  bio                    String?
+  avatarUrl              String?                      @map("avatar_url") @db.VarChar(512)
+  verificationStatus     VerificationStatus           @default(pending) @map("verification_status")
+  experienceYears        Int                          @default(0) @map("experience_years")
+  completedServicesCount Int                          @default(0) @map("completed_services_count")
+  // Derived metrics. Server-authoritative only; never client-writable
+  // (docs/06_DATABASE.md §27).
+  ratingAverage          Decimal?                     @map("rating_average") @db.Decimal(3, 2)
+  ratingCount            Int                          @default(0) @map("rating_count")
+  availabilityStatus     TechnicianAvailabilityStatus @default(unavailable) @map("availability_status")
+  createdAt              DateTime                     @default(now()) @map("created_at")
+  updatedAt              DateTime                     @updatedAt @map("updated_at")
+
+  user            User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  services        TechnicianService[]
+  serviceRequests ServiceRequest[]
+  reviews         Review[]
+  favorites       Favorite[]
+  serviceAreas    TechnicianServiceArea[]
+
+  @@index([verificationStatus])
+  @@index([ratingAverage])
+  @@index([availabilityStatus])
+  @@map("technician_profiles")
+}
+
+// -----------------------------------------------------------------------------
+// Technician service areas (Task 10E-R1, CTO-approved)
+// -----------------------------------------------------------------------------
+// A technician covers one or more geographic service areas. Each area is a
+// technician-owned coverage point: a human-readable area label (search/display
+// metadata — the documented "منطقة الخدمة") plus the authoritative logical
+// coordinates and a PostGIS geography point DERIVED from them by the shared
+// database trigger (single geographic source of truth, same pattern as the
+// `locations` table). This enables the documented radius/area discovery
+// filters (docs/07_API.md §6) once their exact query semantics are ratified.
+
+model TechnicianServiceArea {
+  id           String                    @id @default(uuid()) @db.Uuid
+  technicianId String                    @map("technician_id") @db.Uuid
+  // Technician-entered area label. Unique per technician (duplicate
+  // service-area prevention).
+  labelAr      String                    @map("label_ar") @db.VarChar(128)
+  // Logical coordinates. Nullable since Task 10J-R1: technician-entered
+  // LABEL-ONLY areas (the onboarding UI's preset district names) carry no
+  // coordinates; the derived geography stays NULL and radius filtering
+  // honestly excludes such entries. Coordinates optional, never invented.
+  latitude     Decimal?                  @map("latitude") @db.Decimal(9, 6)
+  longitude    Decimal?                  @map("longitude") @db.Decimal(9, 6)
+  // PostGIS geography(Point, 4326), derived from latitude/longitude by the
+  // shared trigger. Managed outside Prisma; excluded from the client.
+  coordinates  Unsupported("geography")?
+  createdAt    DateTime                  @default(now()) @map("created_at")
+  updatedAt    DateTime                  @updatedAt @map("updated_at")
+
+  technician TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+
+  @@unique([technicianId, labelAr])
+  @@index([technicianId])
+  @@map("technician_service_areas")
+}
+
+model MerchantProfile {
+  id                 String             @id @default(uuid()) @db.Uuid
+  userId             String             @unique @map("user_id") @db.Uuid
+  businessName       String?            @map("business_name") @db.VarChar(255)
+  bio                String?
+  logoUrl            String?            @map("logo_url") @db.VarChar(512)
+  verificationStatus VerificationStatus @default(pending) @map("verification_status")
+  contactPhone       String?            @map("contact_phone") @db.VarChar(32)
+  locationId         String?            @map("location_id") @db.Uuid
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  location  Location?  @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  products  Product[]
+  favorites Favorite[]
+
+  @@map("merchant_profiles")
+}
+
+// -----------------------------------------------------------------------------
+// Locations / geo
+// -----------------------------------------------------------------------------
+
+model Location {
+  id          String                    @id @default(uuid()) @db.Uuid
+  // Owner of a user-saved location (docs/07_API.md §8 user-owned records).
+  userId      String?                   @map("user_id") @db.Uuid
+  label       String?                   @db.VarChar(128)
+  addressText String?                   @map("address_text")
+  city        String?                   @db.VarChar(128)
+  region      String?                   @db.VarChar(128)
+  country     String?                   @db.VarChar(128)
+  // Documented logical coordinates (docs/06_DATABASE.md §6). Nullable since
+  // Task REM-001: docs/06 §6 says "store exact coordinates only when
+  // required", and no map/geocoding provider is approved, so a customer
+  // location may be label/address-only. The coordinate-derivation trigger
+  // already handles NULL latitude/longitude (same pattern as
+  // technician_service_areas).
+  latitude    Decimal?                  @map("latitude") @db.Decimal(9, 6)
+  longitude   Decimal?                  @map("longitude") @db.Decimal(9, 6)
+  // PostGIS geography(Point, 4326). Derived from latitude/longitude by a
+  // database trigger (see migration) so there is exactly one business truth.
+  // Managed outside Prisma; excluded from the generated client.
+  coordinates Unsupported("geography")?
+  createdAt   DateTime                  @default(now()) @map("created_at")
+  updatedAt   DateTime                  @updatedAt @map("updated_at")
+  // Soft-archive stamp. Archived locations stay queryable for history but
+  // must be excluded from pickers and new service requests.
+  archivedAt  DateTime?                 @map("archived_at") @db.Timestamptz
+
+  owner            User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customerProfiles CustomerProfile[]
+  merchantProfiles MerchantProfile[]
+  serviceRequests  ServiceRequest[]
+
+  @@index([userId])
+  @@index([userId, archivedAt])
+  @@map("locations")
+}
+
+// -----------------------------------------------------------------------------
+// Appliance / content catalog
+// -----------------------------------------------------------------------------
+
+model ApplianceCategory {
+  id        String   @id @default(uuid()) @db.Uuid
+  nameAr    String   @map("name_ar") @db.VarChar(255)
+  slug      String   @unique @db.VarChar(128)
+  iconUrl   String?  @map("icon_url") @db.VarChar(512)
+  imageUrl  String?  @map("image_url") @db.VarChar(512)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  faults          Fault[]
+  services        Service[]
+  serviceRequests ServiceRequest[]
+
+  @@map("appliance_categories")
+}
+
+model Fault {
+  id                     String             @id @default(uuid()) @db.Uuid
+  applianceCategoryId    String             @map("appliance_category_id") @db.Uuid
+  nameAr                 String             @map("name_ar") @db.VarChar(255)
+  slug                   String             @db.VarChar(128)
+  severityLevel          String?            @map("severity_level") @db.VarChar(32)
+  summaryAr              String             @map("summary_ar")
+  guidanceAr             String             @map("guidance_ar")
+  // Nullable so DRAFT articles may be incomplete (approved multi-state
+  // publishing workflow — Task 10B CTO decision 1).
+  safetyNoteAr           String?            @map("safety_note_ar")
+  whenToCallTechnicianAr String?            @map("when_to_call_technician_ar")
+  publishStatus          FaultPublishStatus @default(draft) @map("publish_status")
+  sortOrder              Int                @default(0) @map("sort_order")
+  createdAt              DateTime           @default(now()) @map("created_at")
+  updatedAt              DateTime           @updatedAt @map("updated_at")
+
+  applianceCategory ApplianceCategory  @relation(fields: [applianceCategoryId], references: [id], onDelete: Restrict)
+  serviceLinks      FaultServiceLink[]
+  serviceRequests   ServiceRequest[]
+
+  @@unique([applianceCategoryId, slug])
+  @@unique([id, applianceCategoryId])
+  @@map("faults")
+}
+
+model Service {
+  id                  String   @id @default(uuid()) @db.Uuid
+  applianceCategoryId String   @map("appliance_category_id") @db.Uuid
+  nameAr              String   @map("name_ar") @db.VarChar(255)
+  slug                String   @db.VarChar(128)
+  descriptionAr       String?  @map("description_ar")
+  isActive            Boolean  @default(true) @map("is_active")
+  sortOrder           Int      @default(0) @map("sort_order")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  applianceCategory ApplianceCategory   @relation(fields: [applianceCategoryId], references: [id], onDelete: Restrict)
+  faultLinks        FaultServiceLink[]
+  technicians       TechnicianService[]
+  serviceRequests   ServiceRequest[]
+
+  @@unique([applianceCategoryId, slug])
+  @@unique([id, applianceCategoryId])
+  @@map("services")
+}
+
+model FaultServiceLink {
+  faultId   String @map("fault_id") @db.Uuid
+  serviceId String @map("service_id") @db.Uuid
+
+  fault   Fault   @relation(fields: [faultId], references: [id], onDelete: Cascade)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([faultId, serviceId])
+  @@index([serviceId])
+  @@map("fault_service_links")
+}
+
+model TechnicianService {
+  technicianId String   @map("technician_id") @db.Uuid
+  serviceId    String   @map("service_id") @db.Uuid
+  priceFrom    Decimal? @map("price_from") @db.Decimal(10, 2)
+  isActive     Boolean  @default(true) @map("is_active")
+
+  technician TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  service    Service           @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([technicianId, serviceId])
+  // Migration 20260911000000 added this index deliberately (lookup by
+  // service). Keep the schema in sync so `migrate diff` stays clean.
+  @@index([serviceId])
+  @@map("technician_services")
+}
+
+// -----------------------------------------------------------------------------
+// Service requests / orders
+// -----------------------------------------------------------------------------
+
+model ServiceRequest {
+  id                  String               @id @default(uuid()) @db.Uuid
+  customerId          String               @map("customer_id") @db.Uuid
+  technicianId        String?              @map("technician_id") @db.Uuid
+  applianceCategoryId String               @map("appliance_category_id") @db.Uuid
+  serviceId           String?              @map("service_id") @db.Uuid
+  faultId             String?              @map("fault_id") @db.Uuid
+  status              ServiceRequestStatus @default(pending)
+  // Optional per Task 10B CTO decision 2.
+  problemTitle        String?              @map("problem_title") @db.VarChar(255)
+  problemDescription  String               @map("problem_description")
+  locationId          String               @map("location_id") @db.Uuid
+  scheduledAt         DateTime?            @map("scheduled_at")
+  // Server-authoritative financial fields. Never client-trusted
+  // (docs/06_DATABASE.md §27).
+  estimatedPriceFrom  Decimal?             @map("estimated_price_from") @db.Decimal(10, 2)
+  estimatedPriceTo    Decimal?             @map("estimated_price_to") @db.Decimal(10, 2)
+  finalPrice          Decimal?             @map("final_price") @db.Decimal(10, 2)
+  createdAt           DateTime             @default(now()) @map("created_at")
+  acceptedAt          DateTime?            @map("accepted_at")
+  startedAt           DateTime?            @map("started_at")
+  completedAt         DateTime?            @map("completed_at")
+  cancelledAt         DateTime?            @map("cancelled_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  customer          User                          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  technician        TechnicianProfile?            @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+  applianceCategory ApplianceCategory             @relation(fields: [applianceCategoryId], references: [id], onDelete: Restrict)
+  service           Service?                      @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  fault             Fault?                        @relation(fields: [faultId], references: [id], onDelete: Restrict)
+  location          Location                      @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  statusHistory     ServiceRequestStatusHistory[]
+  media             ServiceRequestMedia[]
+  review            Review?
+  conversation      Conversation?
+
+  @@index([customerId])
+  @@index([technicianId])
+  @@index([customerId, createdAt])
+  @@index([technicianId, createdAt])
+  @@index([status])
+  @@index([createdAt])
+  @@index([locationId])
+  @@map("service_requests")
+}
+
+model ServiceRequestStatusHistory {
+  id               String                @id @default(uuid()) @db.Uuid
+  serviceRequestId String                @map("service_request_id") @db.Uuid
+  // Null for the initial creation event.
+  fromStatus       ServiceRequestStatus? @map("from_status")
+  toStatus         ServiceRequestStatus  @map("to_status")
+  changedByUserId  String?               @map("changed_by_user_id") @db.Uuid
+  note             String?
+  createdAt        DateTime              @default(now()) @map("created_at")
+
+  serviceRequest ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  changedByUser  User?          @relation(fields: [changedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([serviceRequestId])
+  @@map("service_request_status_history")
+}
+
+model ServiceRequestMedia {
+  id               String   @id @default(uuid()) @db.Uuid
+  serviceRequestId String   @map("service_request_id") @db.Uuid
+  // Nullable so media references survive user deletion (audit-trail pattern,
+  // same as service_request_status_history.changed_by_user_id).
+  uploadedByUserId String?  @map("uploaded_by_user_id") @db.Uuid
+  // Reference only — binaries live in object storage, never in the DB.
+  storageKey       String   @map("storage_key") @db.VarChar(512)
+  mimeType         String   @map("mime_type") @db.VarChar(128)
+  fileSize         Int      @map("file_size")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  serviceRequest ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  uploadedByUser User?          @relation(fields: [uploadedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([serviceRequestId])
+  @@map("service_request_media")
+}
+
+// -----------------------------------------------------------------------------
+// Reviews
+// -----------------------------------------------------------------------------
+
+model Review {
+  id               String   @id @default(uuid()) @db.Uuid
+  // One review per completed service request (docs/06_DATABASE.md §14).
+  serviceRequestId String   @unique @map("service_request_id") @db.Uuid
+  customerId       String   @map("customer_id") @db.Uuid
+  technicianId     String   @map("technician_id") @db.Uuid
+  // 1..5 enforced by a database CHECK constraint (see migration).
+  rating           Int
+  comment          String?
+  problemResolved  Boolean? @map("problem_resolved")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  serviceRequest ServiceRequest        @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  customer       User                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  technician     TechnicianProfile     @relation(fields: [technicianId], references: [id], onDelete: Restrict)
+  tagAssignments ReviewTagAssignment[]
+
+  @@index([technicianId])
+  @@index([technicianId, createdAt])
+  @@map("reviews")
+}
+
+// Configured structured feedback tags (docs/06_DATABASE.md §14).
+// `code` is the stable API identifier; `label_ar` is the display value.
+model ReviewTag {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(64)
+  labelAr   String   @map("label_ar") @db.VarChar(255)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  assignments ReviewTagAssignment[]
+
+  @@map("review_tags")
+}
+
+model ReviewTagAssignment {
+  reviewId String @map("review_id") @db.Uuid
+  tagId    String @map("tag_id") @db.Uuid
+
+  review Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  tag    ReviewTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([reviewId, tagId])
+  @@map("review_tag_assignments")
+}
+
+// -----------------------------------------------------------------------------
+// Chat persistence foundation (no realtime — ADR-0004)
+// -----------------------------------------------------------------------------
+
+model Conversation {
+  id               String    @id @default(uuid()) @db.Uuid
+  // A conversation is scoped to EITHER a service request (customer ↔
+  // technician) OR a product (initiator ↔ merchant). Exactly one is set
+  // (enforced by a CHECK constraint in the migration). Product
+  // conversations are keyed by (product, initiator) to stay idempotent.
+  serviceRequestId String?   @unique @map("service_request_id") @db.Uuid
+  productId        String?   @map("product_id") @db.Uuid
+  initiatorUserId  String?   @map("initiator_user_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  closedAt         DateTime? @map("closed_at")
+
+  serviceRequest ServiceRequest?           @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  product        Product?                  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  initiator      User?                     @relation("ConversationInitiator", fields: [initiatorUserId], references: [id], onDelete: Cascade)
+  participants   ConversationParticipant[]
+  messages       Message[]
+
+  @@unique([productId, initiatorUserId])
+  @@map("conversations")
+}
+
+model ConversationParticipant {
+  id             String   @id @default(uuid()) @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  roleSnapshot   String?  @map("role_snapshot") @db.VarChar(32)
+  joinedAt       DateTime @default(now()) @map("joined_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@map("conversation_participants")
+}
+
+model Message {
+  id             String      @id @default(uuid()) @db.Uuid
+  conversationId String      @map("conversation_id") @db.Uuid
+  senderUserId   String      @map("sender_user_id") @db.Uuid
+  messageType    MessageType @map("message_type")
+  body           String?
+  createdAt      DateTime    @default(now()) @map("created_at")
+  readAt         DateTime?   @map("read_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderUserId], references: [id], onDelete: Restrict)
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+// -----------------------------------------------------------------------------
+// Favorites (technician XOR merchant, enforced by a CHECK constraint)
+// -----------------------------------------------------------------------------
+
+model Favorite {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  technicianId String?  @map("technician_id") @db.Uuid
+  merchantId   String?  @map("merchant_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  technician TechnicianProfile? @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  merchant   MerchantProfile?   @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, technicianId])
+  @@unique([userId, merchantId])
+  @@index([userId])
+  @@map("favorites")
+}
+
+// -----------------------------------------------------------------------------
+// Merchant products
+// -----------------------------------------------------------------------------
+
+model Product {
+  id            String        @id @default(uuid()) @db.Uuid
+  merchantId    String        @map("merchant_id") @db.Uuid
+  nameAr        String        @map("name_ar") @db.VarChar(255)
+  slug          String        @db.VarChar(128)
+  descriptionAr String?       @map("description_ar")
+  price         Decimal?      @db.Decimal(10, 2)
+  stockQuantity Int?          @map("stock_quantity")
+  imageUrl      String?       @map("image_url") @db.VarChar(512)
+  status        ProductStatus @default(active)
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  merchant      MerchantProfile @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+
+  @@unique([merchantId, slug])
+  @@index([merchantId, status])
+  @@map("products")
+}
+
+// -----------------------------------------------------------------------------
+// Subscriptions / plans / entitlements (foundation only — docs/08_SUBSCRIPTIONS.md)
+// -----------------------------------------------------------------------------
+
+model SubscriptionPlan {
+  id              String   @id @default(uuid()) @db.Uuid
+  role            UserRole
+  code            String   @db.VarChar(64)
+  nameAr          String   @map("name_ar") @db.VarChar(255)
+  nameEn          String?  @map("name_en") @db.VarChar(255)
+  // Interval values are not defined by the docs; kept as bounded text
+  // until the commercial model is approved (reported drift).
+  billingInterval String   @map("billing_interval") @db.VarChar(32)
+  price           Decimal  @db.Decimal(10, 2)
+  currency        String   @db.VarChar(8)
+  // Default false: no commercial pricing is approved yet (docs/08).
+  isActive        Boolean  @default(false) @map("is_active")
+  sortOrder       Int      @default(0) @map("sort_order")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  subscriptions      Subscription[]
+  entitlements       PlanEntitlement[]
+  paymentSubmissions PaymentSubmission[]
+
+  @@unique([role, code])
+  @@map("subscription_plans")
+}
+
+model Entitlement {
+  id            String  @id @default(uuid()) @db.Uuid
+  code          String  @unique @db.VarChar(64)
+  nameAr        String  @map("name_ar") @db.VarChar(255)
+  descriptionAr String? @map("description_ar")
+  featureGroup  String  @map("feature_group") @db.VarChar(64)
+  isActive      Boolean @default(true) @map("is_active")
+
+  plans  PlanEntitlement[]
+  grants EntitlementGrant[]
+
+  @@map("entitlements")
+}
+
+model PlanEntitlement {
+  planId        String @map("plan_id") @db.Uuid
+  entitlementId String @map("entitlement_id") @db.Uuid
+  limitValue    Int?   @map("limit_value")
+  metadataJson  Json?  @map("metadata_json")
+
+  plan        SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  entitlement Entitlement      @relation(fields: [entitlementId], references: [id], onDelete: Cascade)
+
+  @@id([planId, entitlementId])
+  @@map("plan_entitlements")
+}
+
+model Subscription {
+  id                 String             @id @default(uuid()) @db.Uuid
+  userId             String             @map("user_id") @db.Uuid
+  planId             String             @map("plan_id") @db.Uuid
+  status             SubscriptionStatus @default(pending)
+  startedAt          DateTime           @map("started_at")
+  currentPeriodStart DateTime           @map("current_period_start")
+  currentPeriodEnd   DateTime           @map("current_period_end")
+  cancelledAt        DateTime?          @map("cancelled_at")
+  renewalEnabled     Boolean            @default(true) @map("renewal_enabled")
+  // Opaque provider reference. No provider is chosen yet (ADR-0001).
+  providerReference  String?            @map("provider_reference") @db.VarChar(255)
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan               SubscriptionPlan    @relation(fields: [planId], references: [id], onDelete: Restrict)
+  paymentSubmissions PaymentSubmission[]
+
+  @@index([userId, status])
+  @@map("subscriptions")
+}
+
+// -----------------------------------------------------------------------------
+// Notifications (persistence only — no delivery infrastructure)
+// -----------------------------------------------------------------------------
+// WP-Notifications: per-user delivery preferences for the two USER-TOGGLABLE
+// notification families (`request_status`, `subscription`). `verification`
+// decisions and admin operational messages are MANDATORY and never gated —
+// no preference key exists for them, so they cannot be disabled.
+
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      String    @db.VarChar(64)
+  titleAr   String    @map("title_ar") @db.VarChar(255)
+  bodyAr    String    @map("body_ar")
+  dataJson  Json?     @map("data_json")
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  userId        String   @id @map("user_id") @db.Uuid
+  // Maintenance request updates (docs/02 §3.12). Default ON.
+  requestStatus Boolean  @default(true) @map("request_status")
+  // Subscription + manual-payment review updates (docs/02 §3.12). Default ON.
+  subscription  Boolean  @default(true) @map("subscription")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
+}
+
+// -----------------------------------------------------------------------------
+// Admin audit log (foundation for audited admin mutations — docs/09_ADMIN.md §14)
+// -----------------------------------------------------------------------------
+
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  // Nullable: system actions have no human actor. Admin actors are
+  // referenced through their linked user record when one exists.
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  // Admin actor for audited ADMIN actions (admin accounts are separate from users).
+  actorAdminId String?  @map("actor_admin_id") @db.Uuid
+  entityType   String   @map("entity_type") @db.VarChar(64)
+  entityId     String   @map("entity_id") @db.VarChar(64)
+  action       String   @db.VarChar(64)
+  beforeJson   Json?    @map("before_json")
+  afterJson    Json?    @map("after_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  actorUser  User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorAdmin AdminUser? @relation(fields: [actorAdminId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorAdminId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// -----------------------------------------------------------------------------
+// Manual payments + admin grants (Task 10I, CTO-approved)
+// MVP: manual transfer only (instapay | vodafone_cash). Payment verification
+// is ADMIN-authoritative; user submissions are never trusted. Proof IMAGE
+// storage does not exist yet (reported gap) � the typed reference field is
+// reserved for the future media task.
+// -----------------------------------------------------------------------------
+
+enum PaymentMethodType {
+  instapay
+  vodafone_cash
+}
+
+enum PaymentSubmissionStatus {
+  pending
+  approved
+  rejected
+}
+
+model PaymentMethodConfig {
+  id                String            @id @default(uuid()) @db.Uuid
+  method            PaymentMethodType @unique
+  accountIdentifier String            @map("account_identifier") @db.VarChar(255)
+  displayName       String            @map("display_name") @db.VarChar(255)
+  isEnabled         Boolean           @default(true) @map("is_enabled")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  @@map("payment_method_configs")
+}
+
+model PaymentSubmission {
+  id                String                  @id @default(uuid()) @db.Uuid
+  userId            String                  @map("user_id") @db.Uuid
+  planId            String                  @map("plan_id") @db.Uuid
+  // Commercial snapshot at submission time. Approval must not depend on a
+  // later plan-price change; the manual transfer is reconciled against the
+  // amount the user saw when submitting.
+  amount            Decimal                 @db.Decimal(10, 2)
+  currency          String                  @db.VarChar(8)
+  // Linked subscription created by ADMIN approval (null while pending/rejected).
+  subscriptionId    String?                 @map("subscription_id") @db.Uuid
+  method            PaymentMethodType
+  transferReference String                  @map("transfer_reference") @db.VarChar(100)
+  // Typed reference reserved for the future proof-media task.
+  proofStorageKey   String?                 @map("proof_storage_key") @db.VarChar(512)
+  // Proof lifecycle metadata (PHASE 20): bound on confirm after HEAD +
+  // magic-byte validation. Nullable so pre-existing submissions stay valid.
+  proofMimeType     String?                 @map("proof_mime_type") @db.VarChar(128)
+  proofByteSize     Int?                    @map("proof_byte_size")
+  proofConfirmedAt  DateTime?               @map("proof_confirmed_at")
+  status            PaymentSubmissionStatus @default(pending)
+  reviewedByAdminId String?                 @map("reviewed_by_admin_id") @db.Uuid
+  reviewedAt        DateTime?               @map("reviewed_at")
+  createdAt         DateTime                @default(now()) @map("created_at")
+  updatedAt         DateTime                @updatedAt @map("updated_at")
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan            SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  subscription    Subscription?    @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  reviewedByAdmin AdminUser?       @relation(fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, planId, transferReference])
+  @@index([userId])
+  @@index([status])
+  @@index([planId])
+  @@map("payment_submissions")
+}
+
+model EntitlementGrant {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  entitlementId    String   @map("entitlement_id") @db.Uuid
+  grantedByAdminId String?  @map("granted_by_admin_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entitlement    Entitlement @relation(fields: [entitlementId], references: [id], onDelete: Restrict)
+  grantedByAdmin AdminUser?  @relation(fields: [grantedByAdminId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, entitlementId])
+  @@index([userId])
+  @@map("entitlement_grants")
+}
+
+// -----------------------------------------------------------------------------
+// KYC submissions (account verification foundation — no commerce/cart)
+// -----------------------------------------------------------------------------
+// A technician or merchant account proves its identity with documents that
+// live in object storage; only the storage reference and its validated media
+// metadata are persisted here. Decisions are ADMIN-authoritative (reviewedBy),
+// so a user can never self-approve. Versions are append-only: a rejected or
+// superseded submission stays on record and the next attempt increments
+// `version`. At most one submission per user may be active (draft | pending |
+// approved); that rule is a PARTIAL UNIQUE index in the migration because
+// Prisma cannot express a filtered index.
+
+enum KycStatus {
+  draft
+  pending
+  approved
+  rejected
+}
+
+enum KycRole {
+  technician
+  merchant
+}
+
+enum KycDocumentType {
+  national_id_front
+  national_id_back
+  selfie
+  commercial_register
+}
+
+model KycSubmission {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  role              KycRole
+  status            KycStatus @default(draft)
+  version           Int       @default(1)
+  submittedAt       DateTime? @map("submitted_at")
+  reviewedAt        DateTime? @map("reviewed_at")
+  reviewedByAdminId String?   @map("reviewed_by_admin_id") @db.Uuid
+  rejectionReason   String?   @map("rejection_reason")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reviewedByAdmin AdminUser?    @relation("KycReviewedByAdmin", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+  documents       KycDocument[]
+
+  @@unique([userId, version])
+  @@index([userId, status])
+  @@index([status])
+  @@map("kyc_submissions")
+}
+
+model KycDocument {
+  id           String          @id @default(uuid()) @db.Uuid
+  submissionId String          @map("submission_id") @db.Uuid
+  type         KycDocumentType
+  storageKey   String          @map("storage_key") @db.VarChar(512)
+  mimeType     String          @map("mime_type") @db.VarChar(128)
+  byteSize     Int             @map("byte_size")
+  sha256       String?         @db.Char(64)
+  confirmedAt  DateTime?       @map("confirmed_at")
+  createdAt    DateTime        @default(now()) @map("created_at")
+
+  submission KycSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@unique([submissionId, type])
+  @@index([submissionId])
+  @@map("kyc_documents")
+}
