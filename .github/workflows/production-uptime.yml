@@ -1,0 +1,81 @@
+name: production-uptime
+
+# Read-only synthetic checks against the public production endpoints.
+# No secrets are used; the only traffic is GET requests.
+#
+# IMPORTANT - scheduling:
+#   GitHub evaluates `schedule` only on the repository DEFAULT branch (`main`).
+#   The release branch `release/rc5-go-live-20261121` is not the default branch,
+#   so this workflow does not run on a schedule until it lands on `main`.
+#   Until then, use an external uptime monitor (see ops/UPTIME_MONITORING.md).
+#   GitHub also disables scheduled workflows after 60 days without repo activity.
+#
+# This file is prepared for review; landing it on the default branch is an
+# owner decision and is not performed by the operations branch.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-uptime
+  cancel-in-progress: false
+
+env:
+  API_BASE: https://khabir-api.vercel.app
+  ADMIN_BASE: https://khabir-admin-prod.vercel.app
+  LANDING_BASE: https://khabir-landing-prod.vercel.app
+  # Release identity exposed by GET /api/v1/version. Update with every release.
+  EXPECTED_VERSION: rc5-e1793b0
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe production endpoints
+        shell: bash
+        run: |
+          set -uo pipefail
+          failures=0
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          check() {
+            local label="$1" url="$2" expect="${3:-200}" body code
+            body="$(mktemp)"
+            code="$(curl -sS -o "$body" -w '%{http_code}' --max-time 20 "$url" 2>/dev/null || echo 000)"
+            echo "[$label] $url -> $code"
+            head -c 400 "$body" 2>/dev/null; echo
+            if [ "$code" != "$expect" ]; then
+              echo "::error title=production-uptime::$label returned $code (expected $expect): $url"
+              failures=$((failures + 1))
+            fi
+            echo "- $label: HTTP $code (expected $expect) - $url" >> "$summary"
+            rm -f "$body"
+          }
+
+          check "api-health"   "$API_BASE/api/v1/health"
+          check "api-ready"    "$API_BASE/api/v1/ready"
+          check "api-version"  "$API_BASE/api/v1/version"
+          check "api-catalog"  "$API_BASE/api/v1/services"
+          check "admin-root"   "$ADMIN_BASE/"
+          check "landing-root" "$LANDING_BASE/"
+
+          echo "--- release identity ---"
+          version_json="$(curl -fsS --max-time 20 "$API_BASE/api/v1/version" 2>/dev/null || true)"
+          echo "$version_json"
+          if ! grep -q "\"version\":\"$EXPECTED_VERSION\"" <<< "$version_json"; then
+            echo "::error title=production-uptime::unexpected release identity (expected $EXPECTED_VERSION)"
+            failures=$((failures + 1))
+          fi
+          echo "- release identity: expected $EXPECTED_VERSION" >> "$summary"
+
+          if [ "$failures" -ne 0 ]; then
+            echo "::error title=production-uptime::$failures probe(s) failed"
+            exit 1
+          fi
+          echo "All production probes passed."
