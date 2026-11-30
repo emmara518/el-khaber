@@ -8,9 +8,12 @@
  * This module MUST NOT import any Cloudflare or Node-only API.
  */
 
+/** Supported authentication email purposes. */
+export type DeliveryPurpose = 'password_reset' | 'email_verification';
+
 /** Incoming application contract (POST body). */
 export interface DeliveryRequest {
-  readonly purpose: 'password_reset';
+  readonly purpose: DeliveryPurpose;
   readonly contact: { phone?: string | null; email?: string | null };
   readonly token: string;
 }
@@ -19,6 +22,7 @@ export type Channel = 'email';
 
 export const MAX_BODY_BYTES = 4096;
 export const RESET_PATH = '/reset-password';
+export const VERIFICATION_PATH = '/verify-email';
 
 /** Length-bounded, conservative email shape (deliverability is the provider's job). */
 export function isValidEmail(value: unknown): value is string {
@@ -65,7 +69,8 @@ export function parseDeliveryRequest(raw: string): { ok: true; value: DeliveryRe
     return { ok: false };
   }
   const obj = parsed as Record<string, unknown>;
-  if (obj['purpose'] !== 'password_reset') {
+  const purpose = obj['purpose'];
+  if (purpose !== 'password_reset' && purpose !== 'email_verification') {
     return { ok: false };
   }
   // The API issues 48-byte base64url tokens (64 chars) via `generateOpaqueToken`.
@@ -91,16 +96,31 @@ export function parseDeliveryRequest(raw: string): { ok: true; value: DeliveryRe
   if (!isValidEmail(email) && !isValidPhone(phone)) {
     return { ok: false };
   }
-  return { ok: true, value: { purpose: 'password_reset', contact: { email, phone }, token } };
+  return { ok: true, value: { purpose, contact: { email, phone }, token } };
 }
 
 /**
- * Build the reset link from a FIXED, server-configured origin. The incoming
- * request can never influence the origin (no open redirect).
+ * Build an authentication link from a FIXED, server-configured origin. The
+ * incoming request can never influence the origin (no open redirect).
  */
-export function buildResetLink(webOrigin: string, token: string): string {
+export function buildAuthLink(
+  webOrigin: string,
+  purpose: DeliveryPurpose,
+  token: string,
+): string {
   const origin = webOrigin.replace(/\/+$/, '');
-  return `${origin}${RESET_PATH}?token=${encodeURIComponent(token)}`;
+  const path = purpose === 'password_reset' ? RESET_PATH : VERIFICATION_PATH;
+  return `${origin}${path}?token=${encodeURIComponent(token)}`;
+}
+
+/** Backwards-compatible reset-only helper. */
+export function buildResetLink(webOrigin: string, token: string): string {
+  return buildAuthLink(webOrigin, 'password_reset', token);
+}
+
+/** Verification-only helper. */
+export function buildVerificationLink(webOrigin: string, token: string): string {
+  return buildAuthLink(webOrigin, 'email_verification', token);
 }
 
 /**

@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const {
   MAX_BODY_BYTES,
   bearerFrom,
+  buildAuthLink,
   buildResetLink,
+  buildVerificationLink,
   parseDeliveryRequest,
   routeContact,
   safeEqual,
@@ -102,4 +104,33 @@ test('bearerFrom parses the Authorization header', () => {
   assert.equal(bearerFrom('bearer abc123'), 'abc123');
   assert.equal(bearerFrom('Basic abc123'), null);
   assert.equal(bearerFrom(null), null);
+});
+
+test('email_verification purpose is accepted and routes to email', () => {
+  const r = parseDeliveryRequest(
+    JSON.stringify({
+      purpose: 'email_verification',
+      contact: { email: 'u@example.com' },
+      token: TOKEN,
+    }),
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.value.purpose, 'email_verification');
+  assert.equal(routeContact(r.value.contact), 'email');
+});
+
+test('builds purpose-specific auth links from a fixed origin', () => {
+  const origin = 'https://auth.example/';
+  assert.equal(
+    buildAuthLink(origin, 'password_reset', TOKEN),
+    `https://auth.example/reset-password?token=${TOKEN}`,
+  );
+  assert.equal(
+    buildVerificationLink(origin, TOKEN),
+    `https://auth.example/verify-email?token=${TOKEN}`,
+  );
+  assert.equal(
+    buildResetLink(origin, TOKEN),
+    `https://auth.example/reset-password?token=${TOKEN}`,
+  );
 });

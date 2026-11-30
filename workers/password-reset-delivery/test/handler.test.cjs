@@ -33,6 +33,12 @@ const emailBody = JSON.stringify({
   token: TOKEN_VAL,
 });
 
+const verifyBody = JSON.stringify({
+  purpose: 'email_verification',
+  contact: { email: 'u@example.com' },
+  token: TOKEN_VAL,
+});
+
 let savedFetch;
 let savedLog;
 let logs;
@@ -182,4 +188,38 @@ test('oversized body → non-2xx', async () => {
   const huge = 'x'.repeat(8000);
   const res = await worker.fetch(mkreq(huge), env());
   assert.ok(res.status >= 400, `expected non-2xx, got ${res.status}`);
+});
+
+test('password reset uses reset subject and /reset-password link', async () => {
+  let sent = null;
+  globalThis.fetch = async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return new Response(null, { status: 200 });
+  };
+  const res = await worker.fetch(mkreq(emailBody), env());
+  assert.equal(res.status, 200);
+  assert.ok(sent.subject.includes('إعادة تعيين'), 'reset subject');
+  assert.ok(sent.html.includes('/reset-password?token='), 'reset link path');
+  assert.ok(!sent.html.includes('/verify-email'), 'must not use verification path');
+});
+
+test('email verification uses verification subject and /verify-email link', async () => {
+  let sent = null;
+  globalThis.fetch = async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return new Response(null, { status: 200 });
+  };
+  const res = await worker.fetch(mkreq(verifyBody), env());
+  assert.equal(res.status, 200);
+  assert.ok(sent.subject.includes('تأكيد'), 'verification subject');
+  assert.ok(sent.html.includes('/verify-email?token='), 'verification link path');
+  assert.ok(!sent.html.includes('/reset-password'), 'must not use reset path');
+});
+
+test('verification token and PII are never logged', async () => {
+  globalThis.fetch = async () => new Response(null, { status: 200 });
+  await worker.fetch(mkreq(verifyBody), env());
+  const all = logs.join('\n');
+  assert.ok(!all.includes(TOKEN_VAL), 'token must not be logged');
+  assert.ok(!all.includes('u@example.com'), 'email must not be logged');
 });

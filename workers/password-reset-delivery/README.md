@@ -1,7 +1,7 @@
-# Password Reset Delivery Worker (`password-reset-delivery`)
+# Authentication Email Delivery Worker (`password-reset-delivery`)
 
-Private Cloudflare Worker relay that implements the API's existing
-**password-reset delivery contract**.
+Private Cloudflare Worker relay that implements the API's **authentication
+email delivery contract** for password reset and email verification.
 
 > **Current UAT supports email delivery through Resend. SMS delivery for
 > phone-only accounts is deferred.**
@@ -19,9 +19,9 @@ POST <PASSWORD_RESET_DELIVERY_URL>
 Content-Type: application/json
 Authorization: Bearer <PASSWORD_RESET_DELIVERY_TOKEN>     # only if configured
 
-{ "purpose": "password_reset",
+{ "purpose": "password_reset" | "email_verification",
   "contact": { "phone": "<phone|null>", "email": "<email|null>" },
-  "token": "<raw one-time reset token>" }
+  "token": "<raw one-time token>" }
 ```
 
 `PASSWORD_RESET_DELIVERY_URL` = this Worker's URL.
@@ -45,9 +45,10 @@ semantics unchanged). Delivery for phone-only accounts is simply
 - Rejects malformed JSON, wrong `purpose`, missing/invalid contacts, oversized body,
   and a `token` that does not match the API shape (≥ 20 chars, base64url
   `[A-Za-z0-9_-]`) — a weak/placeholder token can never become a reset link.
-- Reset link is built from the **fixed** `RESET_WEB_ORIGIN` (no open redirect):
-  `https://el-khabir-uat.vercel.app/reset-password?token=<token>`. The request
-  cannot override the origin.
+- Auth links are built from the **fixed** `AUTH_WEB_ORIGIN` (legacy `RESET_WEB_ORIGIN` fallback; no open redirect):
+  `https://el-khabir-uat.vercel.app/reset-password?token=<token>` for `password_reset`,
+  `https://el-khabir-uat.vercel.app/verify-email?token=<token>` for `email_verification`.
+  The request cannot override the origin.
 - Provider success → `2xx`; provider failure → `502` (generic). Provider error
   bodies are never returned or logged.
 - **Never logs or persists** the raw token, the reset link, full email, full
@@ -64,7 +65,7 @@ RESEND_API_KEY          Resend API key
 RESEND_FROM_EMAIL       verified Resend sender identity (e.g. "الخبير <no-reply@…>")
 ```
 
-Non-secret variable (in `wrangler.toml`): `RESET_WEB_ORIGIN`.
+Non-secret variable (in `wrangler.toml`): `AUTH_WEB_ORIGIN` (legacy fallback `RESET_WEB_ORIGIN`).
 
 ## Provider requirements
 

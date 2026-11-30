@@ -1,8 +1,8 @@
 /**
- * EL-KHABIR — Password Reset Delivery Worker (entrypoint).
+ * EL-KHABIR — Authentication Email Delivery Worker (entrypoint).
  *
  * Private backend relay implementing the application's existing
- * PASSWORD_RESET_DELIVERY contract.
+ * PASSWORD_RESET_DELIVERY contract for password reset and email verification.
  *
  * UAT SCOPE (CTO decision): EMAIL-ONLY.
  *   valid email -> Resend transactional email
@@ -11,24 +11,27 @@
  *                  phone-only accounts; delivery for them is simply
  *                  unavailable until SMS is explicitly authorized.
  *
- * It never logs or persists the raw reset token, the reset link, full email,
+ * It never logs or persists the raw auth token, the auth link, full email,
  * full phone number, or provider credentials. Failures return a generic
  * non-2xx with no provider detail.
  */
 
 import {
   bearerFrom,
-  buildResetLink,
+  buildAuthLink,
   MAX_BODY_BYTES,
   parseDeliveryRequest,
   routeContact,
   safeEqual,
 } from './contract';
+import type { DeliveryPurpose } from './contract';
 
 export interface Env {
   /** Shared secret required on every request. */
   WORKER_AUTH_TOKEN: string;
-  /** Fixed, server-side web origin for reset links (no open redirect). */
+  /** Fixed, server-side web origin for auth links (no open redirect). */
+  AUTH_WEB_ORIGIN?: string;
+  /** Legacy fallback for AUTH_WEB_ORIGIN. */
   RESET_WEB_ORIGIN?: string;
   /** Resend (email) — the only approved provider for UAT. */
   RESEND_API_KEY?: string;
@@ -66,19 +69,41 @@ function json(status: number, body: unknown = GENERIC_FAIL): Response {
 
 // --- Provider call (Resend only) --------------------------------------------
 
-function emailHtml(resetLink: string): string {
+function subjectFor(purpose: DeliveryPurpose): string {
+  return purpose === 'password_reset'
+    ? 'إعادة تعيين كلمة المرور — الخبير'
+    : 'تأكيد البريد الإلكتروني — الخبير';
+}
+
+function emailHtml(purpose: DeliveryPurpose, link: string): string {
+  const body =
+    purpose === 'password_reset'
+      ? [
+          '<p>لإعادة تعيين كلمة المرور، اضغط الرابط التالي:</p>',
+          `<p><a href="${link}">إعادة تعيين كلمة المرور</a></p>`,
+          '<p>الرابط صالح لفترة محدودة ويُستخدم مرة واحدة فقط.</p>',
+          '<p>إذا لم تطلب إعادة تعيين كلمة المرور، تجاهل هذه الرسالة.</p>',
+        ]
+      : [
+          '<p>لتأكيد عنوان بريدك الإلكتروني، اضغط الرابط التالي:</p>',
+          `<p><a href="${link}">تأكيد البريد الإلكتروني</a></p>`,
+          '<p>الرابط صالح لفترة محدودة ويُستخدم مرة واحدة فقط.</p>',
+          '<p>إذا لم تنشئ هذا الحساب، تجاهل هذه الرسالة.</p>',
+        ];
   return [
     '<div dir="rtl" style="font-family: Arial, sans-serif; text-align: right;">',
     '<h2>الخبير</h2>',
-    '<p>لإعادة تعيين كلمة المرور، اضغط الرابط التالي:</p>',
-    `<p><a href="${resetLink}">إعادة تعيين كلمة المرور</a></p>`,
-    '<p>الرابط صالح لفترة محدودة (٣٠ دقيقة) ويُستخدم مرة واحدة فقط.</p>',
-    '<p>إذا لم تطلب إعادة تعيين كلمة المرور، تجاهل هذه الرسالة.</p>',
+    ...body,
     '</div>',
   ].join('');
 }
 
-async function sendEmail(env: Env, to: string, resetLink: string): Promise<boolean> {
+async function sendEmail(
+  env: Env,
+  to: string,
+  purpose: DeliveryPurpose,
+  link: string,
+): Promise<boolean> {
   if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return false;
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -89,8 +114,8 @@ async function sendEmail(env: Env, to: string, resetLink: string): Promise<boole
     body: JSON.stringify({
       from: env.RESEND_FROM_EMAIL,
       to: [to],
-      subject: 'إعادة تعيين كلمة المرور — الخبير',
-      html: emailHtml(resetLink),
+      subject: subjectFor(purpose),
+      html: emailHtml(purpose, link),
     }),
   });
   return res.ok; // 2xx only; response body never read/logged
@@ -137,18 +162,35 @@ export default {
       return json(422);
     }
 
-    const webOrigin = env.RESET_WEB_ORIGIN ?? DEFAULT_WEB_ORIGIN;
-    const resetLink = buildResetLink(webOrigin, parsed.value.token);
+    const webOrigin = env.AUTH_WEB_ORIGIN ?? env.RESET_WEB_ORIGIN ?? DEFAULT_WEB_ORIGIN;
+    const link = buildAuthLink(webOrigin, parsed.value.purpose, parsed.value.token);
 
     try {
-      const delivered = await sendEmail(env, parsed.value.contact.email as string, resetLink);
+      const delivered = await sendEmail(
+        env,
+        parsed.value.contact.email as string,
+        parsed.value.purpose,
+        link,
+      );
 
       // Sanitized, PII-free, token-free log line.
-      console.log(JSON.stringify({ event: 'password_reset_delivery', channel: 'email', ok: delivered }));
+      console.log(
+        JSON.stringify({
+          event: `${parsed.value.purpose}_delivery`,
+          channel: 'email',
+          ok: delivered,
+        }),
+      );
 
       return delivered ? json(200, { status: 'accepted' }) : json(502);
     } catch {
-      console.log(JSON.stringify({ event: 'password_reset_delivery', channel: 'email', ok: false }));
+      console.log(
+        JSON.stringify({
+          event: `${parsed.value.purpose}_delivery`,
+          channel: 'email',
+          ok: false,
+        }),
+      );
       return json(502);
     }
   },
