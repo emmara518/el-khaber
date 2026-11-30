@@ -43,13 +43,15 @@ export default function SupportPage() {
             <OwnerValue fact={ownerFacts.jurisdiction} short />.
           </p>
         </div>
-        <div className="support-contact-note">
-          <strong>قبل الإطلاق</strong>
-          <p>
-            قناة البريد أعلاه لم يعتمدها المالك بعد. لا تُعدّ الصفحة قناة دعم عاملة
-            حتى يُستكمل العنوان ويُختبر استقبال الرسائل.
-          </p>
-        </div>
+        {SUPPORT_EMAIL ? null : (
+          <div className="support-contact-note">
+            <strong>قبل الإطلاق</strong>
+            <p>
+              قناة البريد أعلاه لم يعتمدها المالك بعد. لا تُعدّ الصفحة قناة دعم عاملة
+              حتى يُستكمل العنوان ويُختبر استقبال الرسائل.
+            </p>
+          </div>
+        )}
       </section>
 
       <section id="privacy-request">
