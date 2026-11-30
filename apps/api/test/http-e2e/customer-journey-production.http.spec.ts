@@ -44,6 +44,7 @@ const CUSTOMER_EMAIL = `${PREFIX}-customer@example.com`;
 const TECHNICIAN_EMAIL = `${PREFIX}-technician@example.com`;
 const OTHER_CUSTOMER_EMAIL = `${PREFIX}-other-customer@example.com`;
 const OTHER_TECHNICIAN_EMAIL = `${PREFIX}-other-technician@example.com`;
+const PENDING_TECHNICIAN_EMAIL = `${PREFIX}-pending-technician@example.com`;
 const ADMIN_EMAIL = `${PREFIX}-admin@example.com`;
 const ADMIN_MFA_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 
@@ -209,7 +210,7 @@ async function seedAdmin(): Promise<void> {
  */
 async function onboardTechnician(
   email: string,
-  options: { withService: boolean },
+  options: { withService: boolean; verify?: boolean },
 ): Promise<JourneySession & { profileId: string }> {
   const session = await registerAndVerify('technician', email);
   await api()
@@ -243,11 +244,13 @@ async function onboardTechnician(
     throw new Error(`technician profile not visible to admin for ${email}`);
   }
 
-  await api()
-    .post(`${base}/admin/technicians/${profile.id}/verification`)
-    .set(auth(adminToken))
-    .send({ status: 'verified' })
-    .expect(200);
+  if (options.verify !== false) {
+    await api()
+      .post(`${base}/admin/technicians/${profile.id}/verification`)
+      .set(auth(adminToken))
+      .send({ status: 'verified' })
+      .expect(200);
+  }
   return { ...session, profileId: profile.id };
 }
 
@@ -346,6 +349,16 @@ describe('Gate 4 — production-mode customer journey (real HTTP + real database
     expect(deniedMe.status).toBe(401);
     expect(deniedMe.body.error.code).toBe('AUTH_REQUIRED');
 
+    // The same pending session cannot write a service request. Guards run
+    // before validation, so even an incomplete payload is an auth failure,
+    // never a business action.
+    const deniedCreate = await api()
+      .post(`${base}/service-requests`)
+      .set(auth(signupToken))
+      .send({ problem_description: 'unverified must not create' });
+    expect(deniedCreate.status).toBe(401);
+    expect(deniedCreate.body.error.code).toBe('AUTH_REQUIRED');
+
     const deniedLogin = await api()
       .post(`${base}/auth/login`)
       .send({ email: CUSTOMER_EMAIL, password: PASSWORD });
@@ -421,6 +434,26 @@ describe('Gate 4 — production-mode customer journey (real HTTP + real database
   });
 
   it('technician onboarding is pending until verification, admin verification activates discovery, and role boundaries hold', async () => {
+    // Negative control: an otherwise discoverable profile is NOT public while
+    // its verification is pending.
+    const pendingTechnician = await onboardTechnician(PENDING_TECHNICIAN_EMAIL, {
+      withService: true,
+      verify: false,
+    });
+    const pendingRow = await api()
+      .get(`${base}/admin/technicians`)
+      .set(auth(adminToken))
+      .query({ q: PENDING_TECHNICIAN_EMAIL })
+      .expect(200);
+    expect(pendingRow.body.data[0]?.verificationStatus).toBe('pending');
+    const hiddenBeforeVerification = await api()
+      .get(`${base}/technicians`)
+      .query({ service_id: baseline.serviceId })
+      .expect(200);
+    expect(hiddenBeforeVerification.body.data.map((t: { id: string }) => t.id)).not.toContain(
+      pendingTechnician.profileId,
+    );
+
     technician = await onboardTechnician(TECHNICIAN_EMAIL, { withService: true });
 
     const self = await api()
