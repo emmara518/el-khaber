@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: '30 2 * * *'
   workflow_dispatch:
+  # On-demand run until the schedule is active on the default branch.
+  # Push a tag such as `backup-20261201` to trigger one backup.
+  push:
+    tags:
+      - 'backup-*'
 
 permissions:
   contents: read
