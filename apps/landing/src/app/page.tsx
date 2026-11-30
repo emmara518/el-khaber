@@ -16,6 +16,7 @@ import {
   IconUsers,
   IconWrench,
 } from '@/components/icon';
+import { SiteFooter } from '@/components/site-footer';
 import { SpotlightCard } from '@/components/spotlight-card';
 
 /**
@@ -843,43 +844,7 @@ export default function LandingHome() {
       </main>
 
       {/* Footer */}
-      <footer
-        style={{ borderTop: `1px solid ${color.border.default}`, padding: `${spacing[6]}px 0` }}
-      >
-        <div
-          className="shell"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: spacing[4],
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: spacing[2] }}>
-            <span style={{ color: color.brand.navy, display: 'inline-flex' }} aria-hidden="true">
-              <IconShieldCheck size={17} />
-            </span>
-            <span style={{ fontSize: 13.5, color: color.text.secondary }}>
-              الخبير — منصة عربية لصيانة الأجهزة المنزلية: غسالات وثلاجات ومكيفات
-            </span>
-          </div>
-          <nav aria-label="روابط الصفحة" style={{ display: 'flex', gap: spacing[4], flexWrap: 'wrap' }}>
-            {NAV_LINKS.map((l) => (
-              <a
-                key={l.href}
-                href={l.href}
-                style={{ fontSize: 12.5, color: color.text.secondary, textDecoration: 'none' }}
-              >
-                {l.label}
-              </a>
-            ))}
-          </nav>
-          <span style={{ fontSize: 12.5, color: color.text.secondary }}>
-            © 2026 Al-Khabir. جميع الحقوق محفوظة.
-          </span>
-        </div>
-      </footer>
+      <SiteFooter />
 
       {/* Structured data: no ratings, no offers, no invented org facts */}
       <script
