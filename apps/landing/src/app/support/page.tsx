@@ -168,12 +168,6 @@ export default function SupportPage() {
               <OwnerValue fact={ownerFacts.jurisdiction} short />
             </dd>
           </div>
-          <div>
-            <dt>السجل التجاري</dt>
-            <dd>
-              <OwnerValue fact={ownerFacts.commercialRegistration} short />
-            </dd>
-          </div>
         </dl>
       </section>
     </LegalPage>

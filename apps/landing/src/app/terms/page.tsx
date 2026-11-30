@@ -207,9 +207,6 @@ export default function TermsPage() {
           <OwnerValue fact={ownerFacts.supportEmail} /> —{' '}
           <OwnerValue fact={ownerFacts.postalAddress} />.
         </p>
-        <p>
-          رقم السجل التجاري، إن وجب نشره: <OwnerValue fact={ownerFacts.commercialRegistration} />.
-        </p>
       </section>
     </LegalPage>
   );

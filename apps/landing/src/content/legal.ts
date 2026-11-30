@@ -26,17 +26,17 @@ export const ownerFacts = {
     shortPlaceholder: '[اسم الجهة]',
   },
   jurisdiction: {
-    value: null as string | null,
+    value: 'جمهورية مصر العربية' as string | null,
     placeholder: '[الدولة والاختصاص القضائي — يُستكمل من المالك]',
     shortPlaceholder: '[الاختصاص]',
   },
   supportEmail: {
-    value: null as string | null,
+    value: 'emmara518@gmail.com' as string | null,
     placeholder: '[البريد الإلكتروني للدعم — يُستكمل من المالك]',
     shortPlaceholder: '[البريد]',
   },
   postalAddress: {
-    value: null as string | null,
+    value: 'القاهرة، جمهورية مصر العربية' as string | null,
     placeholder: '[العنوان المسجّل — يُستكمل من المالك]',
     shortPlaceholder: '[العنوان]',
   },
@@ -52,12 +52,12 @@ export type OwnerFactKey = keyof typeof ownerFacts;
 export const legalMeta = {
   effectiveDateIso: '2026-11-30',
   effectiveDateLabel: '30 نوفمبر 2026',
-  version: '1.0 — مسودة أولية',
+  version: '1.0',
   /**
-   * Keep `true` until the owner supplies every fact above and a qualified
-   * lawyer has reviewed these pages for the launch jurisdiction.
+   * Cleared after owner-confirmed identity/contact facts and KYC policy were
+   * applied. Missing optional registration details are not rendered.
    */
-  reviewPending: true,
+  reviewPending: false,
 } as const;
 
 /**
