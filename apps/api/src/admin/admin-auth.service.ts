@@ -103,6 +103,32 @@ export class AdminAuthService {
 
     await this.loginAttempts.recordSuccess(identifier, ip, 'admin');
 
+    // TEMPORARY owner-approved MFA bypass, scoped to an explicit allow-list.
+    // MFA enrollment (secret + recovery codes) is left untouched, so clearing
+    // ADMIN_MFA_BYPASS_EMAILS restores the TOTP step without re-enrollment.
+    const bypassEmails = (process.env['ADMIN_MFA_BYPASS_EMAILS'] ?? '')
+      .split(',')
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => value.length > 0);
+    if (
+      admin.mfaEnabledAt !== null &&
+      admin.mfaSecretEncrypted !== null &&
+      bypassEmails.includes(admin.email.toLowerCase())
+    ) {
+      await this.prisma.auditLog.create({
+        data: {
+          entityType: 'admin_user',
+          entityId: admin.id,
+          action: 'admin.login.mfa_bypassed',
+          afterJson: { email: admin.email, reason: 'owner_approved_temporary_bypass' },
+        },
+      });
+      return this.issueSession(
+        { id: admin.id, role: admin.role, status: admin.status as UserStatus },
+        meta,
+      );
+    }
+
     if (admin.mfaEnabledAt === null || admin.mfaSecretEncrypted === null) {
       throw new ForbiddenException('MFA enrollment required');
     }
