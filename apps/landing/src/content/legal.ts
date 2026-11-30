@@ -21,7 +21,7 @@ export type OwnerFact = {
 
 export const ownerFacts = {
   entityName: {
-    value: null as string | null,
+    value: 'الخبير' as string | null,
     placeholder: '[اسم الجهة المشغّلة — يُستكمل من المالك]',
     shortPlaceholder: '[اسم الجهة]',
   },
