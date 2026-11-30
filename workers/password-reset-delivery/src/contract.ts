@@ -1,5 +1,5 @@
 /**
- * EL-KHABIR — Password Reset Delivery Worker (pure contract logic).
+ * EL-KHABIR — Authentication Email Delivery Worker (pure contract logic).
  *
  * Framework-free, runtime-free helpers so the security/reachability rules
  * are unit-testable without the Cloudflare runtime. The Worker entrypoint

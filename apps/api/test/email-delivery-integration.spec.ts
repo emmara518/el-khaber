@@ -4,6 +4,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { HttpPasswordResetDelivery } from '../src/auth/http-password-reset-delivery';
 
+// The API issues 48-byte base64url tokens (64 chars). Use that exact shape in
+// the contract fixture so a weaker test token cannot hide a payload mismatch.
+const VERIFY_TOKEN = 'AbC123_-'.repeat(8);
+const RESET_TOKEN = 'XyZ789_-'.repeat(8);
+const FAIL_TOKEN = 'QqWwEeRr'.repeat(8);
+
 interface Captured {
   authorization: string | undefined;
   contentType: string | undefined;
@@ -59,11 +65,17 @@ beforeEach(() => {
 });
 
 describe('HTTP email delivery webhook', () => {
+  it('uses API-shaped 64-char base64url tokens in the contract fixture', () => {
+    for (const token of [VERIFY_TOKEN, RESET_TOKEN, FAIL_TOKEN]) {
+      expect(token).toMatch(/^[A-Za-z0-9_-]{64}$/u);
+    }
+  });
+
   it('sends signup email verification with bearer auth and no extra fields', async () => {
     const adapter = new HttpPasswordResetDelivery(url, 'test-bearer-token');
     await adapter.sendEmailVerification({
       contact: { email: 'verify@example.com' },
-      rawToken: 'verification-raw-token',
+      rawToken: VERIFY_TOKEN,
     });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toEqual({
@@ -72,7 +84,7 @@ describe('HTTP email delivery webhook', () => {
       body: {
         purpose: 'email_verification',
         contact: { email: 'verify@example.com' },
-        token: 'verification-raw-token',
+        token: VERIFY_TOKEN,
       },
     });
   });
@@ -81,13 +93,13 @@ describe('HTTP email delivery webhook', () => {
     const adapter = new HttpPasswordResetDelivery(url, null);
     await adapter.sendPasswordReset({
       contact: { email: 'reset@example.com', phone: '+201000000000' },
-      rawToken: 'reset-raw-token',
+      rawToken: RESET_TOKEN,
     });
     expect(requests[0]?.authorization).toBeUndefined();
     expect(requests[0]?.body).toEqual({
       purpose: 'password_reset',
       contact: { email: 'reset@example.com', phone: '+201000000000' },
-      token: 'reset-raw-token',
+      token: RESET_TOKEN,
     });
   });
 
@@ -97,11 +109,11 @@ describe('HTTP email delivery webhook', () => {
     const error = await adapter
       .sendEmailVerification({
         contact: { email: 'verify@example.com' },
-        rawToken: 'must-not-leak',
+        rawToken: FAIL_TOKEN,
       })
       .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('503');
-    expect((error as Error).message).not.toContain('must-not-leak');
+    expect((error as Error).message).not.toContain(FAIL_TOKEN);
   });
 });

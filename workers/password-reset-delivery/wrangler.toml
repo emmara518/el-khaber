@@ -1,16 +1,16 @@
-# Cloudflare Worker — password-reset delivery relay.
+# Cloudflare Worker — authentication email delivery relay.
 # Deploy: `npx wrangler deploy` from this directory (requires a Cloudflare
 # account with Workers enabled; authenticate via `wrangler login` or
 # CLOUDFLARE_API_TOKEN).
 #
 # Secrets are NOT stored here. Set each with `wrangler secret put <NAME>`:
 #   WORKER_AUTH_TOKEN
+#   MAILJET_API_KEY
+#   MAILJET_API_SECRET
+# Legacy Resend path (only if EMAIL_PROVIDER = "resend"):
 #   RESEND_API_KEY
 #   RESEND_FROM_EMAIL
-#   TWILIO_ACCOUNT_SID
-#   TWILIO_API_KEY_SID
-#   TWILIO_API_KEY_SECRET
-#   TWILIO_MESSAGING_SERVICE_SID   (or TWILIO_FROM)
+# SMS is DEFERRED; no Twilio secrets are required.
 
 name = "password-reset-delivery"
 main = "src/index.ts"
@@ -22,3 +22,11 @@ compatibility_date = "2024-11-01"
 AUTH_WEB_ORIGIN = "https://el-khabir-uat.vercel.app"
 # Legacy fallback, still read by the worker.
 RESET_WEB_ORIGIN = "https://el-khabir-uat.vercel.app"
+# Owner decision: keep Mailjet; no provider migration.
+EMAIL_PROVIDER = "mailjet"
+# Owner-approved sender. It MUST be an Active sender in Mailjet
+# (Account Settings -> Senders & Domains) before this Worker is deployed.
+# Mailjet requires the From address to be validated; a freemail sender is
+# allowed only after confirmation and has poor SPF/DKIM alignment.
+MAILJET_FROM_EMAIL = "emmara518@gmail.com"
+MAILJET_FROM_NAME = "الخبير"
