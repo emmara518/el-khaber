@@ -9,7 +9,7 @@ const proxyOrigin =
 function originOf(value) {
   if (typeof value !== 'string' || !/^https?:\/\//u.test(value)) return null;
   try {
-    return new URL(value).origin;
+    return new globalThis.URL(value).origin;
   } catch {
     return null;
   }
