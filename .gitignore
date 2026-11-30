@@ -94,6 +94,8 @@ apps/*/node_modules/.prisma/
 
 # Local audit artifacts
 audit-*.json
+# The audit gate's tracked, expiring exception list is NOT a local artifact.
+!security/audit-allowlist.json
 
 # Test environment (never commit credentials)
 .env.test
