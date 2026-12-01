@@ -112,6 +112,17 @@ export function IconScrollText(props: IconProps) {
   );
 }
 
+/** Subscription-plan tiers (lucide "layers"). */
+export function IconLayers(props: IconProps) {
+  return (
+    <svg {...base(props)} {...stroke} aria-hidden="true">
+      <path d="M12 2 2 7l10 5 10-5-10-5Z" />
+      <path d="m2 12 10 5 10-5" />
+      <path d="m2 17 10 5 10-5" />
+    </svg>
+  );
+}
+
 export function IconLogout(props: IconProps) {
   return (
     <svg {...base(props)} {...stroke} aria-hidden="true">
