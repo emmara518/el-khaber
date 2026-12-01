@@ -5,6 +5,7 @@ import { isCustomerFlowRoute, tabIdForPathname } from './customer-tab-routing';
 describe('customer active-tab resolution', () => {
   it('maps tab roots and their detail routes to the owning tab', () => {
     expect(tabIdForPathname('/')).toBe('home');
+    expect(tabIdForPathname('/favorites')).toBe('favorites');
     expect(tabIdForPathname('/requests')).toBe('requests');
     expect(tabIdForPathname('/requests/abc-123')).toBe('requests');
     expect(tabIdForPathname('/maintenance')).toBe('maintenance');
@@ -27,6 +28,7 @@ describe('isolated full-screen flows (no global tab bar)', () => {
 
   it('keeps the tab bar for ordinary tab routes and non-flow screens', () => {
     expect(isCustomerFlowRoute('/')).toBe(false);
+    expect(isCustomerFlowRoute('/favorites')).toBe(false);
     expect(isCustomerFlowRoute('/requests')).toBe(false);
     expect(isCustomerFlowRoute('/maintenance')).toBe(false);
     expect(isCustomerFlowRoute('/messages')).toBe(false);

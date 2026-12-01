@@ -12,7 +12,8 @@ import { isCustomerFlowRoute, tabIdForPathname } from '@/features/customer/custo
  *
  * Uses the reusable `CustomerTabBar` for the bottom navigation defined
  * in `docs/04_UI_UX.md` §10 and the approved visual reference
- * (الرئيسية, طلبات, صيانة, المحادثات, الملف الشخصي). Expo Router owns
+ * (الرئيسية, المفضلة, طلب خدمة, طلباتي, حسابي — implemented as home,
+ * favorites, requests, maintenance, messages, profile). Expo Router owns
  * navigation state through `Slot`; this layout only renders the active
  * route and the shared tab bar.
  *

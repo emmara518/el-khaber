@@ -18,6 +18,7 @@ import { toUserError } from '../../../lib/api-error';
 import { useSafeBack } from '../components/use-safe-back';
 
 import { ApiTechnicianDataSource } from './api-technician-data-source';
+import { FavoriteTechnicianToggle } from './favorite-technician-toggle';
 import { VerificationBadge } from './components/verification-badge';
 import { buildServiceRequestHandoff, type Technician } from './technician-types';
 
@@ -156,6 +157,11 @@ function ProfileBody({
             <VerificationBadge verified={technician.verified} />
             <RatingStars rating={technician.rating} reviewCount={technician.reviewCount} onDark />
           </View>
+          {/* المفضلة (docs/04_UI_UX.md §10): save this technician for
+              quick access; optimistic with honest rollback. */}
+          <View style={styles.identityAction}>
+            <FavoriteTechnicianToggle technicianId={technician.id} />
+          </View>
         </View>
       </SceneHero>
       <View style={styles.editorial}>
@@ -232,7 +238,8 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, backgroundColor: color.surface.subtle, paddingBottom: spacing[8] },
   editorial: { paddingHorizontal: spacing[5], paddingTop: spacing[4] },
   identity: { flexDirection: 'row', alignItems: 'center', gap: spacing[3], marginTop: spacing[2] },
-  identityCopy: { gap: spacing[2] },
+  identityCopy: { gap: spacing[2], flex: 1, minWidth: 0 },
+  identityAction: { alignSelf: 'flex-start' },
   body: { ...type.body, color: color.text.primary, textAlign: 'right', writingDirection: 'rtl' },
   services: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2] },
   serviceTag: {

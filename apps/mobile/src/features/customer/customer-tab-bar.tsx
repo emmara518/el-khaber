@@ -24,11 +24,16 @@ interface TabDescriptor {
 /**
  * Only destinations that actually exist in the customer route group, each
  * mapped to its semantically matching approved brand asset:
- * home → `home`, requests → `my-requests`, maintenance → `maintenance`,
- * messages → `messages`, profile → `profile`.
+ * home → `home`, favorites → `favorites`, requests → `my-requests`,
+ * maintenance → `maintenance`, messages → `messages`, profile → `profile`.
+ *
+ * Order follows the docs/04_UI_UX.md §10 customer baseline
+ * (الرئيسية, المفضلة, طلب خدمة, طلباتي, حسابي) with the approved
+ * maintenance/messages destinations of the current implementation.
  */
 const TABS: ReadonlyArray<TabDescriptor> = [
   { id: 'home', labelKey: 'tab.home', asset: 'home' },
+  { id: 'favorites', labelKey: 'tab.favorites', asset: 'favorites' },
   { id: 'requests', labelKey: 'tab.requests', asset: 'my-requests' },
   { id: 'maintenance', labelKey: 'tab.maintenance', asset: 'maintenance' },
   { id: 'messages', labelKey: 'tab.messages', asset: 'messages' },
