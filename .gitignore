@@ -103,3 +103,9 @@ audit-*.json
 
 # Local prisma diff scratch output
 schema-diff.sql
+.vercel
+.env*
+
+# Operator-local secret material (never commit)
+github-backup-secrets.env
+BACKUP_ENCRYPTION_KEY.txt
