@@ -11,6 +11,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { toUserError, toUserMessage } from '../../lib/api-error';
 
 import { ApiLocationsDataSource } from './api-locations-data-source';
+
+import { useAuthStore } from '../../lib/auth-store';
 import {
   EMPTY_LOCATION_DRAFT,
   toCreateLocationInput,
@@ -84,6 +86,11 @@ export function useLocationsViewModel(sourceOverride?: LocationsDataSource): Loc
   const [defaultBusy, setDefaultBusy] = useState(false);
   const [defaultBusyId, setDefaultBusyId] = useState<string | null>(null);
   const [defaultError, setDefaultError] = useState<string | null>(null);
+  // F-3: the screen can mount while the auth session is still being
+  // restored (cold deep link) or right after a session loss. Firing the
+  // list then produces a guaranteed 401 (and a doomed refresh) — wait
+  // for the authenticated state instead.
+  const authStatus = useAuthStore((s) => s.status);
 
   const load = useCallback(
     async (silent: boolean): Promise<void> => {
@@ -119,8 +126,9 @@ export function useLocationsViewModel(sourceOverride?: LocationsDataSource): Loc
   );
 
   useEffect(() => {
+    if (authStatus !== 'authenticated') return;
     void load(false);
-  }, [attempt, load]);
+  }, [attempt, authStatus, load]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const refresh = useCallback(() => {
