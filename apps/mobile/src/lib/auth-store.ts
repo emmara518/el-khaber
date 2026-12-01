@@ -19,11 +19,8 @@ import {
   clearAccessToken,
   setAccessToken,
 } from './token-store';
-import {
-  webLogin,
-  webLogout,
-  webRegister,
-} from './web-session-client';
+import { NETWORK_ERROR_AR } from './api-error';
+import { webLogout } from './web-session-client';
 
 import type {
   AuthSessionDto,
@@ -54,6 +51,25 @@ export interface AuthState {
 
 const isWeb = typeof document !== 'undefined' && document !== null && 'cookie' in document;
 
+/**
+ * Web session persistence (F-2): the web platform uses the SAME
+ * body-token endpoints as native (`/auth/login`, `/auth/refresh`) and
+ * persists the refresh token through `secure-store`, whose web fallback
+ * is `window.sessionStorage` (reload-scoped, never durable storage).
+ *
+ * The web-session COOKIE flow (`/auth/web/session/*`) cannot restore a
+ * session in the split-origin deployment: the client
+ * (el-khabir.vercel.app) and API (khabir-api.vercel.app) are different
+ * sites — `vercel.app` is a public suffix — so the server's
+ * SameSite=Lax session/csrf cookies are never attached to the
+ * cross-origin refresh call (verified in a real browser: the refresh
+ * POST carries no cookie header and answers 403 WEB_CSRF_MISMATCH).
+ * The cookie flow therefore only remains as a best-effort cleanup on
+ * logout (`webLogout`), and becomes usable again if the API moves to
+ * `SameSite=None` — the client already sends the csrf nonce from the
+ * persisted body token for that case.
+ */
+
 /** Pending email signup is NOT an authenticated session. */
 export function isPendingSignupUser(user: AuthUserDto | null | undefined): boolean {
   return user !== null && user !== undefined && user.status === 'pending' && !user.emailVerified;
@@ -68,57 +84,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   error: null,
 
   async bootstrap(): Promise<void> {
-    if (isWeb) {
-      // Route through the client's single-flight refresh so the bootstrap
-      // and every concurrent 401 share exactly ONE rotation. Two parallel
-      // rotations race: the server correctly rejects the second use of
-      // the presented token (401) and the restored session would be lost.
-      const result = await getApi().refreshSession();
-      if (result.outcome === 'ok' && result.data !== undefined) {
-        const user = result.data.user as AuthUserDto;
-        if (isPendingSignupUser(user)) {
-          clearAccessToken();
-          set({
-            status: 'pendingVerification',
-            connection: 'online',
-            user,
-            expiresAt: null,
-            pendingEmail: user.email,
-            error: null,
-          });
-          return;
-        }
-        set({
-          status: 'authenticated',
-          connection: 'online',
-          user,
-          expiresAt: Date.now() + result.data.expiresIn * 1000,
-          pendingEmail: null,
-          error: null,
-        });
-        return;
-      }
-      if (result.outcome === 'auth') {
-        set({ status: 'anonymous', connection: 'online', user: null, expiresAt: null, error: null });
-        return;
-      }
-      clearAccessToken();
-      set({
-        status: 'unknown',
-        connection: 'offline',
-        user: null,
-        expiresAt: null,
-        error: 'ØªØ¹Ø°Ø± Ø§Ù„Ø§ØªØµØ§Ù„ Ø¨Ø§Ù„Ø®Ø§Ø¯Ù…. ØªØ­Ù‚Ù‚ Ù…Ù† Ø§Ù„Ø´Ø¨ÙƒØ© ÙˆØ­Ø§ÙˆÙ„ ØªØ§Ù†ÙŠ.',
-      });
-      return;
-    }
-
+    // Unified web/native restore (F-2): the durable session lives in
+    // secure-store (sessionStorage fallback on web). With no stored
+    // session this is anonymous WITHOUT any network call — logged-out
+    // page loads must never spam the refresh endpoint.
     const stored = await loadStoredSession();
     if (stored === null) {
       set({ status: 'anonymous', connection: 'online', user: null, expiresAt: null });
       return;
     }
 
+    // Route through the client's single-flight refresh so the bootstrap
+    // and every concurrent 401 share exactly ONE rotation. Two parallel
+    // rotations race: the server correctly rejects the second use of
+    // the presented token (401) and the restored session would be lost.
     const result = await getApi().refreshSession();
     if (result.outcome === 'ok' && result.data !== undefined) {
       const data = result.data;
@@ -164,38 +143,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       connection: 'offline',
       user: null,
       expiresAt: null,
-      error: 'ØªØ¹Ø°Ø± Ø§Ù„Ø§ØªØµØ§Ù„ Ø¨Ø§Ù„Ø®Ø§Ø¯Ù…. ØªØ­Ù‚Ù‚ Ù…Ù† Ø§Ù„Ø´Ø¨ÙƒØ© ÙˆØ­Ø§ÙˆÙ„ ØªØ§Ù†ÙŠ.',
+      error: NETWORK_ERROR_AR,
     });
   },
 
   async login(input): Promise<void> {
     set({ error: null });
     try {
-      if (isWeb) {
-        const data = await webLogin(input);
-        const user = data.user as AuthUserDto;
-        if (isPendingSignupUser(user)) {
-          clearAccessToken();
-          set({
-            status: 'pendingVerification',
-            connection: 'online',
-            user,
-            expiresAt: null,
-            pendingEmail: user.email,
-          });
-          return;
-        }
-        setAccessToken(data.accessToken);
-        set({
-          status: 'authenticated',
-          connection: 'online',
-          user,
-          expiresAt: Date.now() + data.expiresIn * 1000,
-          pendingEmail: null,
-        });
-        return;
-      }
-
       const res = await getApi().unauthenticatedRequest<{ data: AuthSessionDto }>(
         'POST',
         '/auth/login',
@@ -214,6 +168,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
       setAccessToken(data.accessToken);
+      // Persists the refresh token (sessionStorage fallback on web) so a
+      // reload can restore the session through bootstrap().
       await storeSession({ refreshToken: data.refreshToken, user: data.user });
       set({
         status: 'authenticated',
@@ -236,31 +192,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   async register(input): Promise<void> {
     set({ error: null });
     try {
-      if (isWeb) {
-        const data = await webRegister(input);
-        const user = data.user as AuthUserDto;
-        if (isPendingSignupUser(user)) {
-          clearAccessToken();
-          set({
-            status: 'pendingVerification',
-            connection: 'online',
-            user,
-            expiresAt: null,
-            pendingEmail: user.email,
-          });
-          return;
-        }
-        setAccessToken(data.accessToken);
-        set({
-          status: 'authenticated',
-          connection: 'online',
-          user,
-          expiresAt: Date.now() + data.expiresIn * 1000,
-          pendingEmail: null,
-        });
-        return;
-      }
-
       const res = await getApi().unauthenticatedRequest<{ data: AuthSessionDto }>(
         'POST',
         '/auth/register',
@@ -313,24 +244,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   async logout(): Promise<void> {
-    if (isWeb) {
-      try {
-        await webLogout();
-        clearStoredSession();
-        clearAccessToken();
-        set({
-          status: 'anonymous',
-          connection: 'online',
-          user: null,
-          expiresAt: null,
-          error: null,
-        });
-        return;
-      } catch {
-        // Logout must always clear local state even if the server call fails.
-      }
-    }
-
+    // Revoke the persisted session (body-token logout), then clear every
+    // local credential. Best-effort web cookie cleanup runs alongside so
+    // a legacy cookie session cannot outlive the stored session.
     const stored = await loadStoredSession();
     if (stored !== null) {
       try {
@@ -341,31 +257,31 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         // Logout must always clear local state, even if the server call fails.
       }
     }
+    if (isWeb) {
+      try {
+        await webLogout();
+      } catch {
+        // The HTTP cookie logout may fail; local state is still cleared.
+      }
+    }
     await clearStoredSession();
     clearAccessToken();
     set({ status: 'anonymous', connection: 'online', user: null, expiresAt: null, error: null });
   },
 
   async handleSessionLost(): Promise<void> {
+    // Idempotent (WP-1A): when the session is already dropped, a burst of
+    // concurrent 401s must not re-fire logout requests.
+    if (get().status === 'anonymous' && get().user === null) {
+      return;
+    }
     if (isWeb) {
-      // Idempotent (WP-1A): when the session is already dropped, a burst of
-      // concurrent 401s must not re-fire logout requests.
-      if (get().status === 'anonymous' && get().user === null) {
-        return;
-      }
       try {
         await webLogout();
         clearAccessToken();
       } catch {
         // The HTTP logout may fail; local state is still reset below.
       }
-      clearStoredSession();
-      set({ status: 'anonymous', connection: 'online', user: null, expiresAt: null, error: null });
-      return;
-    }
-
-    if (get().status === 'anonymous' && get().user === null) {
-      return;
     }
     await clearStoredSession();
     clearAccessToken();
