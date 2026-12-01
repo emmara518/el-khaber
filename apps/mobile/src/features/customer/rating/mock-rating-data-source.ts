@@ -29,7 +29,13 @@ export class MockRatingDataSource implements RatingDataSource {
   async submitRating(input: RatingInput): Promise<{ ok: true }> {
     await new Promise((resolve) => setTimeout(resolve, 500));
     if (this.mode === 'failing') throw new RatingSubmitError();
-    if (input.stars < 1 || input.stars > 5 || input.requestId.length === 0 || input.technicianId.length === 0) {
+    if (
+      input.stars < 1 ||
+      input.stars > 5 ||
+      typeof input.problemResolved !== 'boolean' ||
+      input.requestId.length === 0 ||
+      input.technicianId.length === 0
+    ) {
       throw new RatingSubmitError('بيانات التقييم غير مكتملة');
     }
     this.submitted.push(input);

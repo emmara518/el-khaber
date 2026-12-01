@@ -11,7 +11,7 @@ import { markMessage, withPendingMessage } from '../chat/chat-types';
 import { ChatSendError, MockChatDataSource } from '../chat/mock-chat-data-source';
 import { useChatViewModel } from '../chat/use-chat-view-model';
 import { MockRatingDataSource, RatingSubmitError } from '../rating/mock-rating-data-source';
-import { toggleTag, validateRating } from '../rating/rating-types';
+import { toggleTag, validateProblemResolved, validateRating } from '../rating/rating-types';
 import { useRatingViewModel } from '../rating/use-rating-view-model';
 
 import { MockOrderDataSource } from './mock-order-data-source';
@@ -190,17 +190,24 @@ describe('rating selection + validation + submission', () => {
     expect(validateRating(4)).toBeNull();
   });
 
+  it('requires the "Problem solved?" answer (docs/03 §14)', () => {
+    expect(validateProblemResolved(null)).not.toBeNull();
+    expect(validateProblemResolved(true)).toBeNull();
+    expect(validateProblemResolved(false)).toBeNull();
+  });
+
   it('toggles tags without duplication', () => {
     expect(toggleTag([], 'احترافية')).toEqual(['احترافية']);
     expect(toggleTag(['احترافية'], 'احترافية')).toEqual([]);
   });
 
-  it('submits the exact review payload once', async () => {
+  it('submits the exact review payload once (stars + problem_resolved)', async () => {
     const source = new MockRatingDataSource();
     await source.submitRating({
       requestId: 'order-004',
       technicianId: 'tech-3',
       stars: 5,
+      problemResolved: true,
       tagIds: ['tag-1'],
       commentAr: 'ممتاز',
     });
@@ -209,9 +216,23 @@ describe('rating selection + validation + submission', () => {
       requestId: 'order-004',
       technicianId: 'tech-3',
       stars: 5,
+      problemResolved: true,
       tagIds: ['tag-1'],
       commentAr: 'ممتاز',
     });
+  });
+
+  it('keeps problem_resolved: false in the payload (no → is a valid answer)', async () => {
+    const source = new MockRatingDataSource();
+    await source.submitRating({
+      requestId: 'order-004',
+      technicianId: 'tech-3',
+      stars: 2,
+      problemResolved: false,
+      tagIds: [],
+      commentAr: '',
+    });
+    expect(source.submitted[0]?.problemResolved).toBe(false);
   });
 
   it('rejects invalid payloads and failing mode without faking success', async () => {
@@ -221,6 +242,7 @@ describe('rating selection + validation + submission', () => {
         requestId: 'order-004',
         technicianId: 'tech-3',
         stars: 0,
+        problemResolved: true,
         tagIds: [],
         commentAr: '',
       }),
@@ -230,6 +252,7 @@ describe('rating selection + validation + submission', () => {
         requestId: 'order-004',
         technicianId: 'tech-3',
         stars: 5,
+        problemResolved: true,
         tagIds: [],
         commentAr: '',
       }),

@@ -201,6 +201,12 @@ function ProfileBody({
                   </View>
                   <RatingStars rating={review.rating} reviewCount={0} size="sm" showCount={false} />
                   <Text style={styles.body}>{review.textAr}</Text>
+                  {review.problemResolved === true ? (
+                    <View style={styles.resolvedRow} accessibilityLabel="تم حل المشكلة">
+                      <Icon name="check" size={14} color={color.success.ink} accessibilityLabel="" />
+                      <Text style={styles.resolvedText}>تم حل المشكلة</Text>
+                    </View>
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -278,6 +284,8 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     writingDirection: 'rtl',
   },
+  resolvedRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[1] },
+  resolvedText: { ...type.caption, color: color.success.ink },
   areaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[2] },
   ctaFooter: { gap: spacing[3], marginTop: spacing[5] },
 });

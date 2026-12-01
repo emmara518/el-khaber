@@ -268,7 +268,7 @@ describe('HTTP E2E — customer, technician, chat, review, notifications', () =>
     await request(ctx.app.getHttpServer())
       .post(`${base}/service-requests/${requestId}/review`)
       .set(auth(customer.accessToken))
-      .send({ rating: 5, comment: 'عمل ممتاز' })
+      .send({ rating: 5, problem_resolved: true, comment: 'عمل ممتاز' })
       .expect(201);
     const reviews = await request(ctx.app.getHttpServer())
       .get(`${base}/technicians/${profileId}/reviews`)

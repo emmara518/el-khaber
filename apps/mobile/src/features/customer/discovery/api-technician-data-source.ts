@@ -58,6 +58,7 @@ export function mapReviewItem(dto: ReviewSummaryDto): TechnicianReview {
     rating: dto.rating,
     textAr: dto.comment ?? '',
     dateAr: formatArDate(dto.createdAt),
+    problemResolved: dto.problemResolved ?? null,
   };
 }
 

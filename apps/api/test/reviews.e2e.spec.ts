@@ -1,7 +1,8 @@
 /**
  * End-to-end tests for Reviews (Task 10H): documented eligibility
- * (owner + completed + one-per-request), rating bounds, seeded tags,
- * duplicate prevention, public technician reviews list, derived metrics.
+ * (owner + completed + one-per-request), rating bounds, the required
+ * problem_resolved answer (docs/03 §14), seeded tags, duplicate
+ * prevention, public technician reviews list, derived metrics.
  */
 
 import { createRequire } from 'node:module';
@@ -129,7 +130,7 @@ describe('reviews e2e', () => {
     return id;
   }
 
-  it('creates a review on a completed request with rating, comment, and seeded tags', async () => {
+  it('creates a review on a completed request with rating, problem_resolved, comment, and seeded tags', async () => {
     const customer = await register('customer', 'r-create@example.com');
     const technician = await register('technician', 'r-tech@example.com');
     const requestId = await requestInStatus(customer, technician, 'completed');
@@ -137,14 +138,56 @@ describe('reviews e2e', () => {
     const res = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 5, comment: 'عمل ممتاز', tag_ids: [TAG_PUNCTUAL, TAG_QUALITY] })
+      .send({ rating: 5, problem_resolved: true, comment: 'عمل ممتاز', tag_ids: [TAG_PUNCTUAL, TAG_QUALITY] })
       .expect(201);
-    expect(res.body.data).toMatchObject({ rating: 5, comment: 'عمل ممتاز', tags: ['الالتزام بالموعد', 'جودة الإصلاح'] });
+    expect(res.body.data).toMatchObject({
+      rating: 5,
+      problemResolved: true,
+      comment: 'عمل ممتاز',
+      tags: ['الالتزام بالموعد', 'جودة الإصلاح'],
+    });
 
     // Derived metrics recomputed server-side (docs/06 §27).
     const profile = prisma.technicianProfiles[0]!;
     expect(profile.ratingCount).toBe(1);
     expect(profile.ratingAverage).toBe(5);
+  });
+
+  it('persists problem_resolved false and exposes it in the public DTO (docs/03 §14)', async () => {
+    const customer = await register('customer', 'r-unresolved@example.com');
+    const technician = await register('technician', 'r-tech6@example.com');
+    const requestId = await requestInStatus(customer, technician, 'completed');
+    await request(app.getHttpServer())
+      .post(`/api/v1/service-requests/${requestId}/review`)
+      .set('Authorization', `Bearer ${customer.accessToken}`)
+      .send({ rating: 2, problem_resolved: false, comment: 'لم يتم الحل' })
+      .expect(201);
+    expect(prisma.reviewRows[0]!.problemResolved).toBe(false);
+
+    const list = await request(app.getHttpServer())
+      .get(`/api/v1/technicians/${TECH_PROFILE_ID}/reviews`)
+      .query({ limit: 100 })
+      .expect(200);
+    expect(list.body.data[0]).toMatchObject({ rating: 2, problemResolved: false });
+  });
+
+  it('requires problem_resolved (missing / wrong type → 400)', async () => {
+    const customer = await register('customer', 'r-noresolved@example.com');
+    const technician = await register('technician', 'r-tech7@example.com');
+    const requestId = await requestInStatus(customer, technician, 'completed');
+
+    const missing = await request(app.getHttpServer())
+      .post(`/api/v1/service-requests/${requestId}/review`)
+      .set('Authorization', `Bearer ${customer.accessToken}`)
+      .send({ rating: 5 });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error.code).toBe('VALIDATION_ERROR');
+
+    const wrongType = await request(app.getHttpServer())
+      .post(`/api/v1/service-requests/${requestId}/review`)
+      .set('Authorization', `Bearer ${customer.accessToken}`)
+      .send({ rating: 5, problem_resolved: 'نعم' });
+    expect(wrongType.status).toBe(400);
   });
 
   it('GET /review-tags returns active canonical tags in deterministic order (WP-2C)', async () => {
@@ -180,7 +223,7 @@ describe('reviews e2e', () => {
     const early = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${acceptedId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 4 });
+      .send({ rating: 4, problem_resolved: true });
     expect(early.status).toBe(409);
     expect(early.body.error.code).toBe('INVALID_STATE_TRANSITION');
 
@@ -188,12 +231,12 @@ describe('reviews e2e', () => {
     await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${completedId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 4 })
+      .send({ rating: 4, problem_resolved: true })
       .expect(201);
     const duplicate = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${completedId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 5 });
+      .send({ rating: 5, problem_resolved: false });
     expect(duplicate.status).toBe(409);
     expect(duplicate.body.error.code).toBe('CONFLICT');
   });
@@ -207,24 +250,24 @@ describe('reviews e2e', () => {
     const foreign = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${outsider.accessToken}`)
-      .send({ rating: 5 });
+      .send({ rating: 5, problem_resolved: true });
     expect(foreign.status).toBe(404);
 
     const low = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 0 });
+      .send({ rating: 0, problem_resolved: true });
     expect(low.status).toBe(400);
     const high = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 6 });
+      .send({ rating: 6, problem_resolved: true });
     expect(high.status).toBe(400);
 
     const unknownTag = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 3, tag_ids: [TAG_UNKNOWN] });
+      .send({ rating: 3, problem_resolved: true, tag_ids: [TAG_UNKNOWN] });
     expect(unknownTag.status).toBe(404);
   });
 
@@ -236,7 +279,7 @@ describe('reviews e2e', () => {
     const selfReview = await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${technician.accessToken}`)
-      .send({ rating: 5 });
+      .send({ rating: 5, problem_resolved: true });
     expect(selfReview.status).toBe(401);
     expect(selfReview.body.error.code).toBe('AUTH_REQUIRED');
   });
@@ -248,7 +291,7 @@ describe('reviews e2e', () => {
     await request(app.getHttpServer())
       .post(`/api/v1/service-requests/${requestId}/review`)
       .set('Authorization', `Bearer ${customer.accessToken}`)
-      .send({ rating: 4, comment: 'جيد جداً', tag_ids: [TAG_QUALITY] })
+      .send({ rating: 4, problem_resolved: true, comment: 'جيد جداً', tag_ids: [TAG_QUALITY] })
       .expect(201);
 
     const list = await request(app.getHttpServer())
@@ -256,7 +299,12 @@ describe('reviews e2e', () => {
       .query({ limit: 100 })
       .expect(200);
     expect(list.body.data).toHaveLength(1);
-    expect(list.body.data[0]).toMatchObject({ rating: 4, comment: 'جيد جداً', tags: ['جودة الإصلاح'] });
+    expect(list.body.data[0]).toMatchObject({
+      rating: 4,
+      problemResolved: true,
+      comment: 'جيد جداً',
+      tags: ['جودة الإصلاح'],
+    });
     expect(list.body.data[0]).not.toHaveProperty('customerId');
     expect(list.body.data[0]).not.toHaveProperty('technicianId');
     expect(list.body.meta.total).toBe(1);
