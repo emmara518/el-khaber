@@ -84,6 +84,7 @@ web-services-360.png
 # Local UAT/web export outputs (built locally, deployed via Vercel CLI)
 apps/mobile/dist-uat/
 apps/mobile/dist-web/
+apps/mobile/dist-web-*/
 
 # QA environment handoff + credentials (never commit — contains test secrets)
 .qa/
@@ -109,3 +110,4 @@ schema-diff.sql
 # Operator-local secret material (never commit)
 github-backup-secrets.env
 BACKUP_ENCRYPTION_KEY.txt
+
