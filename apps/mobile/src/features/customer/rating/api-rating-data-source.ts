@@ -14,7 +14,7 @@
 import { getApi } from '../../../lib/api-client';
 import { toUserMessage } from '../../../lib/api-error';
 
-import { RatingSubmitError } from './mock-rating-data-source';
+import { RatingSubmitError } from './rating-errors';
 
 import type { RatingDataSource, RatingInput, ReviewTag } from './rating-types';
 

@@ -20,7 +20,7 @@ import { formatArTime } from '../../../lib/api-format';
 import { buildQuery, drainPages } from '../../../lib/api-query';
 import { useAuthStore } from '../../../lib/auth-store';
 
-import { ChatSendError } from './mock-chat-data-source';
+import { ChatSendError } from './chat-errors';
 
 import type { ChatDataSource, ChatMessage, ChatRole } from './chat-types';
 import type { ConversationDto, MessageDto } from '@khabir/shared-types';

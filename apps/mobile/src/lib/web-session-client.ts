@@ -36,6 +36,73 @@ interface WebEnvelope {
 
 const CSRF_COOKIE = 'khabir_csrf';
 const CSRF_HEADER = 'x-khabir-csrf';
+const CSRF_STORAGE_KEY = 'khabir_web_csrf';
+
+/**
+ * The server issues the SAME csrf nonce in the response body of every
+ * web-session call (login / register / refresh) and in the csrf cookie.
+ * A cross-origin deployment cannot rely on reading the cookie back:
+ * `document.cookie` on the app origin can never see the API host's
+ * host-only cookie. Persist the body token per-tab (sessionStorage) and
+ * prefer it for the double-submit header; the cookie read remains as a
+ * same-origin fallback.
+ */
+let storedCsrfToken: string | null = null;
+
+function persistCsrfToken(token: string): void {
+  storedCsrfToken = token;
+  if (!isWeb()) return;
+  try {
+    window.sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+  } catch {
+    // Storage may be unavailable (private mode / permissions) — the
+    // in-memory token still covers this tab until it reloads.
+  }
+}
+
+function restoreCsrfToken(): void {
+  if (!isWeb()) return;
+  try {
+    const value = window.sessionStorage.getItem(CSRF_STORAGE_KEY);
+    if (typeof value === 'string' && value.length > 0) {
+      storedCsrfToken = value;
+    }
+  } catch {
+    // ignore — fall back to the cookie read below
+  }
+}
+
+function clearCsrfToken(): void {
+  storedCsrfToken = null;
+  if (!isWeb()) return;
+  try {
+    window.sessionStorage.removeItem(CSRF_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Whether a web-session csrf nonce is known (persisted body token or a
+ * readable same-origin cookie). A guarded bootstrap uses this to decide
+ * whether the cookie flow may be attempted at all: with no nonce there
+ * is no cookie session worth refreshing, so logged-out page loads stay
+ * silent instead of spamming guaranteed-403 refresh calls.
+ */
+export function hasPersistedWebCsrfToken(): boolean {
+  return csrfHeaderToken() !== null;
+}
+
+function csrfHeaderToken(): string | null {
+  if (storedCsrfToken !== null && storedCsrfToken.length > 0) {
+    return storedCsrfToken;
+  }
+  return readCsrfCookie();
+}
+
+// A reloaded tab must see the nonce persisted by the previous page load
+// before any guarded bootstrap decision. No-op on native/SSR.
+restoreCsrfToken();
 
 function isWeb(): boolean {
   return typeof document !== 'undefined' && document !== null;
@@ -66,13 +133,14 @@ export class WebAuthError extends Error {
 }
 
 async function webEnvelopeRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const csrf = csrfHeaderToken();
   const response = await fetch(`${getBaseUrl()}${path}`, {
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
-      ...(readCsrfCookie() !== null ? { [CSRF_HEADER]: readCsrfCookie() as string } : {}),
+      ...(csrf !== null ? { [CSRF_HEADER]: csrf } : {}),
     },
     method,
   });
@@ -88,7 +156,13 @@ async function webEnvelopeRequest<T>(method: string, path: string, body?: unknow
     if (envelope.data === undefined) {
       return undefined as unknown as T;
     }
-    return envelope.data as T;
+    const data = envelope.data as WebAuthSession;
+    // Every web-session response carries the SAME nonce the server stores
+    // in its csrf cookie — keep it for the next double-submit header.
+    if (typeof data.csrfToken === 'string' && data.csrfToken.length > 0) {
+      persistCsrfToken(data.csrfToken);
+    }
+    return data as unknown as T;
   }
   throw new WebAuthError(
     response.status,
@@ -114,6 +188,9 @@ export async function webRegister(input: WebAuthInput): Promise<WebAuthSession> 
 }
 
 export async function webRefresh(): Promise<WebAuthSession> {
+  // A reloaded tab lost the in-memory token — restore the persisted csrf
+  // nonce first so the refresh call can pass the double-submit check.
+  restoreCsrfToken();
   const data = await webEnvelopeRequest<WebAuthSession>('POST', '/auth/web/session/refresh');
   setAccessToken(data.accessToken);
   return data;
@@ -124,6 +201,7 @@ export async function webLogout(): Promise<void> {
     await webEnvelopeRequest<WebAuthSession>('POST', '/auth/web/session/logout');
   } finally {
     clearAccessToken();
+    clearCsrfToken();
   }
 }
 
@@ -141,6 +219,9 @@ export async function refreshWebSession(): Promise<WebRefreshResult> {
   } catch (error) {
     if (error instanceof WebAuthError && error.status >= 400 && error.status < 500) {
       await clearAccessToken();
+      // The session is definitively gone; a stale nonce must not leak
+      // into the next login's header.
+      clearCsrfToken();
       return { outcome: 'auth' };
     }
     return { outcome: 'transient' };

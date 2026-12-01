@@ -7,14 +7,10 @@
  * arguments (asserted by tests). Never used in the runtime app.
  */
 
+import { RatingSubmitError } from './rating-errors';
 import type { RatingDataSource, RatingInput, ReviewTag } from './rating-types';
 
-export class RatingSubmitError extends Error {
-  constructor(message = 'فشل إرسال التقييم. حاول مجددًا') {
-    super(message);
-    this.name = 'RatingSubmitError';
-  }
-}
+export { RatingSubmitError };
 
 const MOCK_TAGS: ReadonlyArray<ReviewTag> = [
   { id: 'tag-1', labelAr: 'سرعة الاستجابة' },
