@@ -1,7 +1,39 @@
-# Uptime Monitoring — Activation Instructions
+# Uptime Monitoring – Activation Instructions
 
-**Prepared:** 2026-11-30 · **Status:** prepared, **not activated** (no workflow on the default branch, no external monitor configured)
+**Prepared:** 2026-11-30 · **Status update 2026-12-01:** **BLOCKED (structural) — see §0.**
 **Related:** `.github/workflows/production-uptime.yml`, `ops/OPERATIONS_RUNBOOK.md`
+
+## 0. Activation status (2026-12-01, verified)
+
+The workflow is complete and validated (YAML parses; probe script passed locally and a real
+GitHub Actions run of the sibling backup workflow succeeded), but it cannot be activated:
+
+- `production-uptime.yml` is not on the default branch, and GitHub accepts `schedule` /
+  `workflow_dispatch` only for workflows on the default branch.
+- `main` and the release line (`integration/final-go-20261130` @ `e68dff7`) **share no common
+  history** — GitHub rejects PR creation between them (`no history in common`; compare API 404;
+  local `git merge-base` empty).
+- The `main-ci-gate` ruleset requires `install / typecheck / lint / tests` + `expo web export`
+  with **no bypass actors**, while `main`'s own `ci.yml` is broken (pnpm 11.8.0 vs
+  `packageManager` pnpm@10.4.0) and produces only `install · typecheck · lint` — so
+  workflow-only PRs can never pass.
+- Release-line CI is independently green 5/5 including both required check names
+  (run `46539577812`). Production endpoints 6/6 `200`; `/api/v1/version` = `rc5-c45e58e`
+  matches `EXPECTED_VERSION`.
+- Vercel alert rules exist for all three projects (severity high/critical → owner email);
+  the Alerts UI is plan-limited, so delivery-test evidence is limited to rule creation.
+
+**Minimal remediation (owner decision):**
+1. Reconciliation merge on the release branch: `git merge main -s ours`
+   (tree stays byte-identical to the validated release; main-only files remain in git history
+   at `ae7055a`), push, open PR → green CI (merge tree = release tree) → merge.
+   This activates **both** the 10-minute uptime schedule and the daily 02:30 UTC backup
+   schedule, and supersedes PR #35. **Recommended.**
+2. Or: amend the `main-ci-gate` ruleset (required checks / bypass actors) so a workflow-only
+   PR can land.
+
+After activation, verify with `gh workflow run production-uptime.yml --ref main` and confirm
+the run + any incident-issue alerting.
 
 ## 1. What exists
 
