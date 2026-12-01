@@ -2155,7 +2155,7 @@ class FakePrismaClient {
         (r) => args.where.technicianId === undefined || r.technicianId === args.where.technicianId,
       ).length,
     create: async (args: {
-      data: Omit<ReviewRow, 'id' | 'createdAt' | 'updatedAt' | 'problemResolved'>;
+      data: Omit<ReviewRow, 'id' | 'createdAt' | 'updatedAt'>;
     }): Promise<{ id: string }> => {
       const now = new Date();
       const row: ReviewRow = {

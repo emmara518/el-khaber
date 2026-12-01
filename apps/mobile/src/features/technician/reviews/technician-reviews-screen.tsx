@@ -18,6 +18,7 @@ import { formatArNumber } from '@/lib/api-format';
 import {
   AppHeader,
   Card,
+  Icon,
   ListEmpty,
   ListError,
   ListLoading,
@@ -81,6 +82,12 @@ export default function TechnicianReviewsScreen({
                     </View>
                     <RatingStars rating={review.rating} reviewCount={0} size="sm" showCount={false} />
                     <Text style={styles.reviewText}>{review.textAr}</Text>
+                    {review.problemResolved === true ? (
+                      <View style={styles.resolvedRow} accessibilityLabel="تم حل المشكلة">
+                        <Icon name="check" size={14} color={color.success.ink} accessibilityLabel="" />
+                        <Text style={styles.resolvedText}>تم حل المشكلة</Text>
+                      </View>
+                    ) : null}
                   </Card>
                 ))}
               </View>
@@ -104,5 +111,7 @@ const styles = StyleSheet.create({
   reviewAuthor: { ...type.cardTitle, color: color.text.primary, textAlign: 'right', fontFamily: fontFamily.bold },
   reviewDate: { ...type.caption, color: color.text.secondary },
   reviewText: { ...type.body, color: color.text.primary, textAlign: 'right', writingDirection: 'rtl' },
+  resolvedRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[1] },
+  resolvedText: { ...type.caption, color: color.success.ink },
   bottomSpacer: { height: spacing[2] },
 });

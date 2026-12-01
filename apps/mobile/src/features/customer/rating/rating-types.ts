@@ -1,9 +1,10 @@
 /**
  * Rating contracts + pure selection helpers.
  *
- * 1–5 stars (required), tags + comment optional. Review tags are canonical
- * server data (WP-2C): the client fetches them from `GET /review-tags` and
- * submits `tag_ids` (UUIDs). No hardcoded tag taxonomy exists here.
+ * 1–5 stars (required), the "Problem solved? Yes/No" answer (required —
+ * docs/03 §14), tags + comment optional. Review tags are canonical
+ * server data (WP-2C): the client fetches them from `GET /review-tags`
+ * and submits `tag_ids` (UUIDs). No hardcoded tag taxonomy exists here.
  */
 
 import type { ReviewTagDto } from '@khabir/shared-types';
@@ -23,6 +24,8 @@ export interface RatingInput {
   readonly requestId: string;
   readonly technicianId: string;
   readonly stars: number;
+  /** "Problem solved? Yes/No" (docs/03 §14) — required, sent as `problem_resolved`. */
+  readonly problemResolved: boolean;
   /** Canonical tag UUIDs from `GET /review-tags`. */
   readonly tagIds: ReadonlyArray<string>;
   readonly commentAr: string;
@@ -37,6 +40,12 @@ export interface RatingDataSource {
 /** Selection validation — Arabic message or null. */
 export function validateRating(stars: number | null): string | null {
   if (stars === null || stars < 1 || stars > 5) return 'اختر عدد النجوم أولًا (من ١ إلى ٥)';
+  return null;
+}
+
+/** "Problem solved?" answer validation — Arabic message or null. */
+export function validateProblemResolved(value: boolean | null): string | null {
+  if (value === null) return 'أجب عن سؤال: هل تم حل المشكلة؟';
   return null;
 }
 

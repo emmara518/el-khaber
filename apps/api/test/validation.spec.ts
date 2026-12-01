@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createLocationSchema,
+  createReviewSchema,
   createServiceRequestSchema,
   emailSchema,
   forgotPasswordSchema,
@@ -111,6 +112,31 @@ describe('shared validation', () => {
   it('updateMeSchema rejects malformed values', () => {
     expect(() => updateMeSchema.parse({ phone: '12345' })).toThrow();
     expect(() => updateMeSchema.parse({ email: 'not-an-email' })).toThrow();
+  });
+
+  it('createReviewSchema accepts rating + the required problem_resolved answer (docs/03 §14)', () => {
+    expect(createReviewSchema.parse({ rating: 5, problem_resolved: true })).toEqual({
+      rating: 5,
+      problem_resolved: true,
+    });
+    expect(
+      createReviewSchema.parse({ rating: 1, problem_resolved: false, comment: 'لم يتم الحل' }),
+    ).toEqual({ rating: 1, problem_resolved: false, comment: 'لم يتم الحل' });
+  });
+
+  it('createReviewSchema requires problem_resolved — missing or wrong type throws', () => {
+    expect(() => createReviewSchema.parse({ rating: 5 })).toThrow();
+    expect(() => createReviewSchema.parse({ rating: 5, problem_resolved: 'نعم' })).toThrow();
+    expect(() => createReviewSchema.parse({ rating: 5, problem_resolved: 1 })).toThrow();
+  });
+
+  it('createReviewSchema enforces rating bounds and comment length', () => {
+    expect(() => createReviewSchema.parse({ rating: 0, problem_resolved: true })).toThrow();
+    expect(() => createReviewSchema.parse({ rating: 6, problem_resolved: true })).toThrow();
+    expect(() => createReviewSchema.parse({ rating: 4.5, problem_resolved: true })).toThrow();
+    expect(() =>
+      createReviewSchema.parse({ rating: 3, problem_resolved: true, comment: 'x'.repeat(2001) }),
+    ).toThrow();
   });
 
   it('createLocationSchema accepts omitted coordinates and explicit null (never coerced to 0)', () => {

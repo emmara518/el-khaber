@@ -28,6 +28,7 @@ function mapReviewItem(dto: ReviewSummaryDto): TechnicianReviewItem {
     rating: dto.rating,
     textAr: dto.comment ?? '',
     dateAr: formatArDate(dto.createdAt),
+    problemResolved: dto.problemResolved ?? null,
   };
 }
 
