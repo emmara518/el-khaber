@@ -2,6 +2,14 @@ packages:
   - "apps/*"
   - "packages/*"
 
+# Dependency overrides (pnpm >= 10 reads them from this file, not from
+# package.json — its `pnpm` field is ignored with a warning).
+overrides:
+  # GHSA-ghv9-86vm-4v8m (critical): cross-spawn command injection on Windows
+  # when spawning batch files. Vulnerable: <6.0.7 and >=7.0.0 <7.1.0.
+  'cross-spawn@<6.0.7': '6.0.7'
+  'cross-spawn@>=7.0.0 <7.1.0': '7.1.0'
+
 # Build scripts pnpm is allowed to run on install. Prisma needs its engine
 # download + client generation; argon2 is a native binding; @swc/core is
 # used by the Nest build. Without these, CI installs a broken tree (missing
