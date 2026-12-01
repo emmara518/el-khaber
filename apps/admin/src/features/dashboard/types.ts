@@ -10,6 +10,7 @@ export type Tab =
   | 'kyc'
   | 'requests'
   | 'reviews'
+  | 'plans'
   | 'payments'
   | 'grants'
   | 'notify'

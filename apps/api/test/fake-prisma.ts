@@ -337,6 +337,13 @@ interface SubscriptionRow {
   updatedAt: Date;
 }
 
+/** plan_entitlements join (admin plan-management). */
+interface PlanEntitlementRow {
+  planId: string;
+  entitlementId: string;
+  limitValue: number | null;
+}
+
 interface PaymentSubmissionRow {
   id: string;
   userId: string;
@@ -512,6 +519,7 @@ class FakePrismaClient {
   products: ProductRow[] = [];
   subscriptionPlans: SubscriptionPlanRow[] = [];
   subscriptions: SubscriptionRow[] = [];
+  planEntitlementRows: PlanEntitlementRow[] = [];
   entitlements: EntitlementRow[] = [];
   entitlementGrantRows: EntitlementGrantRow[] = [];
   paymentMethodConfigs: PaymentMethodConfigRow[] = [];
@@ -2338,14 +2346,14 @@ class FakePrismaClient {
   };
 
   subscriptionPlan = {
-    count: async (args: { where: { role?: string; isActive?: boolean } }): Promise<number> =>
+    count: async (args?: { where?: { role?: string; isActive?: boolean } }): Promise<number> =>
       this.subscriptionPlans.filter(
         (p) =>
-          (args.where.role === undefined || p.role === args.where.role) &&
-          (args.where.isActive === undefined || p.isActive === args.where.isActive),
+          (args?.where?.role === undefined || p.role === args.where.role) &&
+          (args?.where?.isActive === undefined || p.isActive === args.where.isActive),
       ).length,
     findMany: async (args: {
-      where: { role?: string; isActive?: boolean };
+      where?: { role?: string; isActive?: boolean };
       orderBy?: Array<Record<string, string>>;
       skip?: number;
       take?: number;
@@ -2353,17 +2361,124 @@ class FakePrismaClient {
     }): Promise<Array<Record<string, unknown>>> => {
       let rows = this.subscriptionPlans.filter(
         (p) =>
-          (args.where.role === undefined || p.role === args.where.role) &&
-          (args.where.isActive === undefined || p.isActive === args.where.isActive),
+          (args.where?.role === undefined || p.role === args.where.role) &&
+          (args.where?.isActive === undefined || p.isActive === args.where.isActive),
       );
       rows = [...rows].sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
       rows = rows.slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? rows.length));
-      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
+      return rows.map((r) => this.applyPlanSelect(r, args.select));
     },
     findFirst: async (args: {
       where: { id?: string };
+      select?: Record<string, unknown>;
     }): Promise<Record<string, unknown> | null> => {
-      return this.subscriptionPlans.find((p) => p.id === args.where.id) ?? null;
+      const row = this.subscriptionPlans.find((p) => p.id === args.where.id) ?? null;
+      return row === null ? null : this.applyPlanSelect(row, args.select);
+    },
+    update: async (args: {
+      where: { id: string };
+      data: Partial<SubscriptionPlanRow>;
+      select?: Record<string, unknown>;
+    }): Promise<Record<string, unknown>> => {
+      const idx = this.subscriptionPlans.findIndex((p) => p.id === args.where.id);
+      if (idx === -1) {
+        // Prisma would throw P2025; the caller guards with findFirst first.
+        throw new Error('P2025: record to update not found');
+      }
+      this.subscriptionPlans[idx] = {
+        ...this.subscriptionPlans[idx],
+        ...args.data,
+      };
+      return this.applyPlanSelect(this.subscriptionPlans[idx], args.select);
+    },
+  };
+
+  /** Attaches the plan_entitlements relation when the select asks for it. */
+  private applyPlanSelect(
+    row: SubscriptionPlanRow,
+    select: Record<string, unknown> | undefined,
+  ): Record<string, unknown> {
+    const picked = applySelect(row as unknown as Record<string, unknown>, select);
+    if (select !== undefined && select['entitlements'] !== undefined) {
+      picked['entitlements'] = this.planEntitlementRows
+        .filter((l) => l.planId === row.id)
+        .map((l) => {
+          const ent = this.entitlements.find((e) => e.id === l.entitlementId);
+          return {
+            limitValue: l.limitValue,
+            entitlement: ent ?? { id: l.entitlementId, code: '', nameAr: '', featureGroup: '' },
+          };
+        });
+    }
+    return picked;
+  }
+
+  /** plan_entitlements join (admin plan-management endpoints). */
+  planEntitlement = {
+    findFirst: async (args: {
+      where: { planId?: string; entitlementId?: string };
+      select?: Record<string, unknown>;
+    }): Promise<Record<string, unknown> | null> => {
+      const link = this.planEntitlementRows.find(
+        (l) =>
+          (args.where.planId === undefined || l.planId === args.where.planId) &&
+          (args.where.entitlementId === undefined ||
+            l.entitlementId === args.where.entitlementId),
+      );
+      if (link === undefined) {
+        return null;
+      }
+      const ent = this.entitlements.find((e) => e.id === link.entitlementId);
+      return applySelect(
+        {
+          ...link,
+          entitlement: ent ?? { id: link.entitlementId, code: '', nameAr: '', featureGroup: '' },
+        } as unknown as Record<string, unknown>,
+        args.select,
+      );
+    },
+    findMany: async (args: {
+      where?: { planId?: string };
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      const rows = this.planEntitlementRows
+        .filter((l) => args.where?.planId === undefined || l.planId === args.where.planId)
+        .map((l) => {
+          const ent = this.entitlements.find((e) => e.id === l.entitlementId);
+          return {
+            limitValue: l.limitValue,
+            entitlement:
+              ent ??
+              { id: l.entitlementId, code: '', nameAr: '', featureGroup: '', isActive: false },
+          };
+        });
+      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
+    },
+    create: async (args: {
+      data: { planId: string; entitlementId: string; limitValue?: number | null };
+      select?: Record<string, unknown>;
+    }): Promise<{ limitValue: number | null }> => {
+      const row: PlanEntitlementRow = {
+        planId: args.data.planId,
+        entitlementId: args.data.entitlementId,
+        limitValue: args.data.limitValue ?? null,
+      };
+      this.planEntitlementRows.push(row);
+      return { limitValue: row.limitValue };
+    },
+    deleteMany: async (args: {
+      where: { planId?: string; entitlementId?: string };
+    }): Promise<{ count: number }> => {
+      const before = this.planEntitlementRows.length;
+      this.planEntitlementRows = this.planEntitlementRows.filter(
+        (l) =>
+          !(
+            (args.where.planId === undefined || l.planId === args.where.planId) &&
+            (args.where.entitlementId === undefined ||
+              l.entitlementId === args.where.entitlementId)
+          ),
+      );
+      return { count: before - this.planEntitlementRows.length };
     },
   };
 
@@ -2450,6 +2565,27 @@ class FakePrismaClient {
       args?.where?.status === undefined
         ? this.subscriptions.length
         : this.subscriptions.filter((s) => s.status === args.where?.status).length,
+    findMany: async (args: {
+      where?: { status?: string };
+      orderBy?: Array<Record<string, string>>;
+      skip?: number;
+      take?: number;
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      let rows = this.subscriptions.filter(
+        (s) => args.where?.status === undefined || s.status === args.where.status,
+      );
+      rows = [...rows].sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1),
+      );
+      rows = rows.slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? rows.length));
+      return rows.map((r) => {
+        const user = this.users.find((u) => u.id === r.userId) ?? null;
+        const plan = this.subscriptionPlans.find((p) => p.id === r.planId) ?? null;
+        const withRelations = { ...r, user, plan };
+        return applySelect(withRelations as unknown as Record<string, unknown>, args.select);
+      });
+    },
   };
 
   private matchSubscriptions(where: {
