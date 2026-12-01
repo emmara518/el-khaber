@@ -9,6 +9,15 @@ overrides:
   # when spawning batch files. Vulnerable: <6.0.7 and >=7.0.0 <7.1.0.
   'cross-spawn@<6.0.7': '6.0.7'
   'cross-spawn@>=7.0.0 <7.1.0': '7.1.0'
+  # GHSA-37g9-w4hg-h9qr (high): ws memory exhaustion via unbounded automatic
+  # pong responses (reached through the expo/metro toolchain).
+  'ws@>=8.0.0 <8.23.0': '>=8.23.0'
+  'ws@>=7.0.0 <7.5.14': '>=7.5.14'
+  'ws@>=6.0.0 <6.2.7': '>=6.2.7'
+  # GHSA-25mm-r35j-6hgm (high): node-tar UnpackSync hang on failing entries —
+  # the bug was INTRODUCED in 7.5.22 (vulnerable: >=7.5.22 <8.0.0), so the
+  # last good 7.x is 7.5.21. Revisit 8.x in a dedicated upgrade.
+  'tar@>=7.5.22 <8.0.0': '7.5.21'
 
 # Build scripts pnpm is allowed to run on install. Prisma needs its engine
 # download + client generation; argon2 is a native binding; @swc/core is
