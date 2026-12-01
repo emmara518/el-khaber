@@ -289,7 +289,7 @@ export class AdminPlansService {
           {
             actorAdminId: adminId,
             entityType: 'plan_entitlement',
-            entityId: `${planId}:${input.entitlement_id}`,
+            entityId: planId,
             action: 'admin.plan.entitlement.attached',
             after: {
               planId,
@@ -343,7 +343,7 @@ export class AdminPlansService {
         {
           actorAdminId: adminId,
           entityType: 'plan_entitlement',
-          entityId: `${planId}:${entitlementId}`,
+          entityId: planId,
           action: 'admin.plan.entitlement.detached',
           before: {
             planId,

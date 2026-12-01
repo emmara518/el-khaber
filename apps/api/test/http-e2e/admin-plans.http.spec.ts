@@ -146,6 +146,14 @@ describe('HTTP E2E — admin plan management', () => {
 
   it('attach + detach plan entitlements persist and feed effective entitlements', async () => {
     const superToken = await loginAdmin(adminEmail);
+    // The shared harness seedBaseline() ALREADY attaches priority_support to
+    // the baseline plan. Detach it first so this test starts from a clean
+    // slate and exercises the real attach → duplicate → detach lifecycle.
+    await request(ctx.app.getHttpServer())
+      .delete(`${base}/admin/plans/${baseline.planId}/entitlements/${baseline.entitlementId}`)
+      .set(auth(superToken))
+      .expect(200);
+
     const attached = await request(ctx.app.getHttpServer())
       .post(`${base}/admin/plans/${baseline.planId}/entitlements`)
       .set(auth(superToken))
