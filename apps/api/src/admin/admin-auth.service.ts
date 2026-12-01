@@ -20,7 +20,12 @@ import { JwtService } from '@nestjs/jwt';
 
 import { verifyPassword } from '../auth/password';
 import { generateOpaqueToken, hashToken } from '../auth/token.util';
-import { AuthInvalidException, ForbiddenException, NotFoundException } from '../common/errors';
+import {
+  AuthInvalidException,
+  ForbiddenException,
+  LoginLockedException,
+  NotFoundException,
+} from '../common/errors';
 import { SharedStoreLoginAttemptGuard } from '../common/rate-limit/shared-store-login-attempt.guard';
 import { getConfig } from '../config/app.config';
 import { PrismaService } from '../database/prisma.service';
@@ -76,10 +81,14 @@ export class AdminAuthService {
     const identifier = input.email.toLowerCase();
     const ip = meta.ipAddress ?? 'unknown';
 
-    // Same failed-attempt protection and enumeration-safe rejection as
-    // the user login (Task 10D §6, §10).
+    // Same failed-attempt protection as the user login (Task 10D §6, §10).
+    // F-1 alignment: the lock signal is HONEST here too — 429 RATE_LIMITED
+    // with Retry-After instead of a disguised AUTH_INVALID. Enumeration
+    // safety is unchanged (unknown admin emails lock identically below).
     if (await this.loginAttempts.isLocked(identifier, ip, 'admin')) {
-      throw new AuthInvalidException();
+      throw new LoginLockedException(
+        (await this.loginAttempts.lockedRetryAfterSeconds(identifier, ip, 'admin')) ?? undefined,
+      );
     }
 
     const admin = await this.prisma.adminUser.findUnique({ where: { email: input.email } });

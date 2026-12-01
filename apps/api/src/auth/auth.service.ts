@@ -29,6 +29,7 @@ import { type Prisma, type UserRole, UserStatus } from '@prisma/client';
 import {
   AuthInvalidException,
   ConflictException,
+  LoginLockedException,
   NotFoundException,
   ValidationException,
 } from '../common/errors';
@@ -163,11 +164,17 @@ export class AuthService {
     const identifier = (input.phone ?? input.email ?? '').toLowerCase();
     const ip = meta.ipAddress ?? 'unknown';
 
-    // Failed-attempt protection (Task 10D): a locked (identifier, ip) pair
-    // is rejected with the SAME canonical error as a wrong password so the
-    // lock state can never be used to enumerate accounts.
+    // Failed-attempt protection (Task 10D + F-1): a locked (identifier, ip)
+    // pair — or a locked per-IP / per-identifier budget — is now an HONEST
+    // 429 RATE_LIMITED with Retry-After, not a disguised AUTH_INVALID.
+    // Enumeration safety is preserved: unknown identifiers accumulate
+    // failures identically (below), so the lock — and therefore this
+    // response — never reveals whether the account exists. Thresholds,
+    // budgets, and lock durations are unchanged.
     if (await this.loginAttempts.isLocked(identifier, ip)) {
-      throw new AuthInvalidException();
+      throw new LoginLockedException(
+        (await this.loginAttempts.lockedRetryAfterSeconds(identifier, ip)) ?? undefined,
+      );
     }
 
     const user = await this.prisma.user.findFirst({

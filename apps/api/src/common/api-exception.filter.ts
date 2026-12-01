@@ -84,6 +84,17 @@ export class ApiExceptionFilter implements ExceptionFilter {
     if (requestId !== undefined) {
       res.setHeader(REQUEST_ID_HEADER, requestId);
     }
+    // Honest rate-limit signaling (F-1): when the domain error carries a
+    // retry hint, surface it as a standard Retry-After response header.
+    // It is deliberately NOT part of the JSON envelope.
+    if (
+      exception instanceof ApiException &&
+      exception.retryAfterSeconds !== undefined &&
+      Number.isFinite(exception.retryAfterSeconds) &&
+      exception.retryAfterSeconds > 0
+    ) {
+      res.setHeader('Retry-After', String(Math.ceil(exception.retryAfterSeconds)));
+    }
     const body: ApiError = {
       error: {
         code,
