@@ -8,6 +8,7 @@
  */
 
 import { RatingSubmitError } from './rating-errors';
+
 import type { RatingDataSource, RatingInput, ReviewTag } from './rating-types';
 
 export { RatingSubmitError };

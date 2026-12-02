@@ -1,17 +1,20 @@
 /**
  * Social provider buttons (Google / Facebook).
  *
- * Provider glyphs come from the installed Ionicons brand set — no custom
- * or generated provider artwork. The buttons are visually secondary to the
+ * Provider glyphs come from the Ionicons brand set — no custom
+ * or generated provider artwork. The glyphs are served from a committed
+ * 2-glyph Ionicons subset (`src/ui/social-icons`), so the full 432 KB
+ * icon font is never bundled or downloaded. The buttons are visually
+ * secondary to the
  * EL-KHABIR identity and only report the tapped provider upward; the screen
  * owns what actually happens (there is no OAuth infrastructure yet, so the
  * screen surfaces an honest "not available" state rather than faking auth).
  */
 
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { color, radius, spacing } from '@khabir/ui-tokens';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import SocialBrandIcon from '@/ui/social-icons';
 import { type } from '@/ui/typography';
 
 export type SocialProvider = 'google' | 'facebook';
@@ -42,7 +45,7 @@ export function SocialAuthButtons({
             onPress={() => onProvider(provider)}
             style={({ pressed }) => [styles.button, pressed && styles.pressed, disabled && styles.disabled]}
           >
-            <Ionicons name={config.icon} size={22} color={config.tint} />
+            <SocialBrandIcon name={config.icon} size={22} color={config.tint} />
             <Text style={styles.label}>{config.label}</Text>
           </Pressable>
         );

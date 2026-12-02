@@ -9,10 +9,9 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { toUserError, toUserMessage } from '../../lib/api-error';
+import { useAuthStore } from '../../lib/auth-store';
 
 import { ApiLocationsDataSource } from './api-locations-data-source';
-
-import { useAuthStore } from '../../lib/auth-store';
 import {
   EMPTY_LOCATION_DRAFT,
   toCreateLocationInput,

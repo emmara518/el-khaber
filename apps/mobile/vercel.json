@@ -23,6 +23,10 @@
       "env": ["UAT_API_PROXY_ORIGIN"],
       "continue": true
     },
-    { "handle": "filesystem" }
+    { "handle": "filesystem" },
+    {
+      "src": "/(.*)",
+      "dest": "/index.html"
+    }
   ]
 }

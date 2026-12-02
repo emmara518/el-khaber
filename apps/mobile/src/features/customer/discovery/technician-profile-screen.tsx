@@ -18,8 +18,8 @@ import { toUserError } from '../../../lib/api-error';
 import { useSafeBack } from '../components/use-safe-back';
 
 import { ApiTechnicianDataSource } from './api-technician-data-source';
-import { FavoriteTechnicianToggle } from './favorite-technician-toggle';
 import { VerificationBadge } from './components/verification-badge';
+import { FavoriteTechnicianToggle } from './favorite-technician-toggle';
 import { buildServiceRequestHandoff, type Technician } from './technician-types';
 
 import type { ApplianceSlug } from '../home/data/customer-home-types';

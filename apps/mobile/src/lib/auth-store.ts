@@ -10,6 +10,7 @@ import {
   getApi,
   setSessionLostHandler,
 } from './api-client';
+import { NETWORK_ERROR_AR } from './api-error';
 import {
   clearStoredSession,
   loadStoredSession,
@@ -19,7 +20,6 @@ import {
   clearAccessToken,
   setAccessToken,
 } from './token-store';
-import { NETWORK_ERROR_AR } from './api-error';
 import { webLogout } from './web-session-client';
 
 import type {
