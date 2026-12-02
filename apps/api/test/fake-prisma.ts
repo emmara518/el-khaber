@@ -594,6 +594,32 @@ class FakePrismaClient {
   }
 
   $queryRawUnsafe<T = unknown>(sql: string, ..._values: unknown[]): Promise<T[]> {
+    // Single-roundtrip merged readiness statement (READINESS_SQL). It embeds
+    // the pending-migrations check, the users readability proof, the runtime
+    // role query, and the required-schema query in ONE statement, so this
+    // branch must be matched BEFORE the historical per-statement branches
+    // (the SQL contains 'rejectedEnum', 'pg_class' AND '_prisma_migrations').
+    if (sql.includes('WITH "pending_migrations"')) {
+      return Promise.resolve([
+        {
+          pending: 0,
+          usersCount: 1,
+          currentUser: 'khabir_test',
+          usersOwner: 'khabir_test',
+          usersRls: true,
+          usersForceRls: false,
+          bypassRls: false,
+          isSuperuser: true,
+          canSelect: true,
+          schemaUsers: true,
+          schemaServiceRequests: true,
+          schemaKycSubmissions: true,
+          schemaKycDocuments: true,
+          schemaSignupVerificationTokens: true,
+          schemaRejectedEnum: true,
+        },
+      ] as unknown as T[]);
+    }
     if (sql.includes('rejectedEnum')) {
       return Promise.resolve([
         {
@@ -704,15 +730,44 @@ class FakePrismaClient {
     },
     findUnique: async (args: {
       where: { id?: string; phone?: string; email?: string };
+      select?: Record<string, unknown>;
     }): Promise<UserRow | null> => {
-      return (
-        this.users.find(
-          (u) =>
-            (args.where.id !== undefined && u.id === args.where.id) ||
-            (args.where.phone !== undefined && u.phone === args.where.phone) ||
-            (args.where.email !== undefined && u.email === args.where.email),
-        ) ?? null
+      const found = this.users.find(
+        (u) =>
+          (args.where.id !== undefined && u.id === args.where.id) ||
+          (args.where.phone !== undefined && u.phone === args.where.phone) ||
+          (args.where.email !== undefined && u.email === args.where.email),
       );
+      // Prisma returns null (never undefined) when no row matches.
+      if (found === undefined) {
+        return null;
+      }
+      // GET /me projection (AUTH_USER_PROFILE_SELECT): the three 1:1 role
+      // profiles ride along with the row so the role-appropriate avatar is
+      // resolved without a second query. Callers without a select (update
+      // flows) receive the unchanged full row.
+      if (
+        args.select === undefined ||
+        (args.select['customerProfile'] === undefined &&
+          args.select['technicianProfile'] === undefined &&
+          args.select['merchantProfile'] === undefined)
+      ) {
+        return found;
+      }
+      const row: Record<string, unknown> = { ...found } as unknown as Record<string, unknown>;
+      if (args.select['customerProfile'] !== undefined) {
+        const profile = this.customerProfiles.find((c) => c.userId === found.id);
+        row['customerProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+      }
+      if (args.select['technicianProfile'] !== undefined) {
+        const profile = this.technicianProfiles.find((t) => t.userId === found.id);
+        row['technicianProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+      }
+      if (args.select['merchantProfile'] !== undefined) {
+        const profile = this.merchantProfiles.find((m) => m.userId === found.id);
+        row['merchantProfile'] = profile === undefined ? null : { logoUrl: profile.logoUrl };
+      }
+      return row as unknown as UserRow;
     },
     findUniqueOrThrow: async (args: { where: { id: string } }): Promise<UserRow> => {
       const u = this.users.find((x) => x.id === args.where.id);
@@ -2878,6 +2933,17 @@ class FakePrismaClient {
     if (where.id !== undefined && row.id !== where.id) return false;
     if (where.customerId !== undefined && row.customerId !== where.customerId) return false;
     if (where.technicianId !== undefined && row.technicianId !== where.technicianId) return false;
+    // Relation filter (perf-remediation read scoping): `technician: { userId }`
+    // is equivalent to the previous `technicianId: <profile resolved by
+    // user_id>` scope — technician_profiles.user_id is UNIQUE and
+    // service_requests.technician_id references that profile id. An account
+    // without a technician profile matches nothing.
+    if (where.technician !== undefined) {
+      const profile = this.technicianProfiles.find(
+        (t) => t.userId === where.technician?.userId,
+      );
+      if (profile === undefined || row.technicianId !== profile.id) return false;
+    }
     if (where.status !== undefined) {
       if (typeof where.status === 'string') {
         if (row.status !== where.status) return false;
@@ -3037,6 +3103,21 @@ interface FaultWhere {
   id?: string;
   OR?: Array<Record<string, { contains?: string; mode?: string }>>;
 }
+
+/**
+ * Where-shape accepted by the fake `serviceRequest` reader methods.
+ * Mirrors the production query surface: scalar scopes, the `{ not }`
+ * status negation, the `technician: { userId }` relation filter
+ * (perf-remediation single-roundtrip technician scoping), and OR branches.
+ */
+type ServiceRequestWhere = {
+  id?: string;
+  customerId?: string;
+  technicianId?: string;
+  status?: ServiceRequestStatusValue | { not?: ServiceRequestStatusValue };
+  technician?: { userId: string };
+  OR?: Array<ServiceRequestWhere>;
+};
 
 interface ServiceWhere {
   isActive?: boolean;

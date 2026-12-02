@@ -21,6 +21,13 @@ import { RateLimitService } from './rate-limit.service';
 
 import type { Request } from 'express';
 
+/**
+ * Established Arabic 429 register (same family as LoginLockedException).
+ * The general-budget message in the exception filter is the generic phrasing;
+ * this one names the auth scope.
+ */
+const AUTH_RATE_LIMITED_MESSAGE_AR = 'تم تجاوز الحد المسموح من محاولات تسجيل الدخول. حاول بعد قليل';
+
 @Injectable()
 export class AuthRateLimitGuard implements CanActivate {
   constructor(
@@ -41,7 +48,11 @@ export class AuthRateLimitGuard implements CanActivate {
     const ip = request.ip ?? 'unknown';
     const result = await this.rateLimit.checkLimit('auth', ip);
     if (!result.allowed) {
-      throw new RateLimitedException('Too many authentication attempts. Try again later.');
+      // Honest retry hint (F-1): the fixed window's reset time is known
+      // exactly, so the 429 carries a real Retry-After (emitted as a header
+      // by ApiExceptionFilter — never inside the JSON envelope).
+      const retryAfterSeconds = Math.max(1, Math.ceil((result.resetAt.getTime() - Date.now()) / 1000));
+      throw new RateLimitedException(AUTH_RATE_LIMITED_MESSAGE_AR, retryAfterSeconds);
     }
     return true;
   }

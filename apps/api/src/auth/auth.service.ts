@@ -64,6 +64,37 @@ export interface AuthMetadata {
 }
 
 /**
+ * Scalar projection consumed by `toAuthUserDto` (GET /me, PATCH /me, login,
+ * refresh). Deliberately excludes credentials (`passwordHash`) and internal
+ * revocation state (`tokenVersion`) — the DTO carries public fields only.
+ */
+export const AUTH_USER_SELECT = {
+  id: true,
+  role: true,
+  status: true,
+  phone: true,
+  email: true,
+  phoneVerified: true,
+  emailVerified: true,
+  emailChangePending: true,
+  createdAt: true,
+} satisfies Prisma.UserSelect;
+
+/**
+ * GET /me single-roundtrip shape: the public user fields plus the three
+ * 1:1 role profiles so the role-appropriate avatar (customer avatar /
+ * technician avatar / merchant logo) arrives with the row instead of a
+ * second sequential query. Replaces the previous
+ * `user.findUnique → profile.findFirst` chain (one roundtrip saved).
+ */
+export const AUTH_USER_PROFILE_SELECT = {
+  ...AUTH_USER_SELECT,
+  customerProfile: { select: { avatarUrl: true } },
+  technicianProfile: { select: { avatarUrl: true } },
+  merchantProfile: { select: { logoUrl: true } },
+} satisfies Prisma.UserSelect;
+
+/**
  * Canonicalize a phone to `+<digits>` so that common user variants of the
  * same number resolve to a single stored identity:
  *   "+201001112233", "201001112233", "01001112233" (Egyptian local)
@@ -338,12 +369,21 @@ export class AuthService {
   }
 
   async findUserById(id: string): Promise<AuthUserDto> {
-    const user = await this.prisma.user.findUnique({ where: { id } });
+    // Latency chain (perf-remediation): this used to be three sequential
+    // roundtrips (guard user check → full row → role-profile avatar). The
+    // avatar now arrives with the row via the 1:1 profile relations, so the
+    // handler costs one application query after the guard's authoritative
+    // check; the email-change lookup runs only when a change is pending.
+    // Same contract: missing user → 404; avatarUrl null when no profile.
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: AUTH_USER_PROFILE_SELECT,
+    });
     if (!user) {
       throw new NotFoundException('User not found');
     }
     const pendingEmail = user.emailChangePending ? await this.pendingEmailFor(id) : null;
-    return toAuthUserDto(user, await this.profileAvatarUrl(id, user.role as Role), pendingEmail);
+    return toAuthUserDto(user, authUserAvatar(user), pendingEmail);
   }
 
   /**
@@ -456,18 +496,19 @@ export class AuthService {
       await this.issueEmailVerification(userId, input.email);
     }
 
-    const pendingEmail =
+    // The pending-address read (only when a change is actually pending) and
+    // the role-profile avatar read are independent: run them concurrently
+    // instead of back-to-back (one cross-region roundtrip saved on PATCH).
+    const [pendingEmail, avatarUrl] = await Promise.all([
       emailChanging && input.email !== undefined
-        ? input.email
+        ? Promise.resolve<string | null>(input.email)
         : updated.emailChangePending
-          ? await this.pendingEmailFor(userId)
-          : null;
+          ? this.pendingEmailFor(userId)
+          : Promise.resolve<string | null>(null),
+      this.profileAvatarUrl(userId, updated.role as Role),
+    ]);
 
-    return toAuthUserDto(
-      updated,
-      await this.profileAvatarUrl(userId, updated.role as Role),
-      pendingEmail,
-    );
+    return toAuthUserDto(updated, avatarUrl, pendingEmail);
   }
 
   /**
@@ -743,21 +784,42 @@ export class AuthService {
       },
     });
 
-    const pendingEmail = user.emailChangePending
-      ? await this.pendingEmailFor(userRef.id)
-      : null;
+    // The two session-read lookups (pending email-change address and the
+    // role-profile avatar) are independent of each other and of the refresh
+    // token write above: issue them concurrently instead of back-to-back
+    // (one cross-region roundtrip saved on login/refresh).
+    const [pendingEmail, avatarUrl] = await Promise.all([
+      user.emailChangePending
+        ? this.pendingEmailFor(userRef.id)
+        : Promise.resolve<string | null>(null),
+      this.profileAvatarUrl(userRef.id, userRef.role),
+    ]);
 
     return {
       accessToken,
       refreshToken: rawRefresh,
       expiresIn: config.auth.accessTtlSeconds,
-      user: toAuthUserDto(
-        user,
-        await this.profileAvatarUrl(userRef.id, userRef.role),
-        pendingEmail,
-      ),
+      user: toAuthUserDto(user, avatarUrl, pendingEmail),
     };
   }
+}
+
+/**
+ * Role-appropriate avatar from the joined GET /me row (see
+ * AUTH_USER_PROFILE_SELECT): technician avatar, merchant logo, or customer
+ * avatar. A missing profile row yields null — identical to the per-role
+ * `profileAvatarUrl` lookups this replaces on the read path.
+ */
+function authUserAvatar(
+  user: Prisma.UserGetPayload<{ select: typeof AUTH_USER_PROFILE_SELECT }>,
+): string | null {
+  if (user.role === ROLE.technician) {
+    return user.technicianProfile?.avatarUrl ?? null;
+  }
+  if (user.role === ROLE.merchant) {
+    return user.merchantProfile?.logoUrl ?? null;
+  }
+  return user.customerProfile?.avatarUrl ?? null;
 }
 
 /** Prisma unique-constraint violation (P2002). */
@@ -770,8 +832,26 @@ function isUniqueConstraintViolation(error: unknown): boolean {
   );
 }
 
+/**
+ * The fields `toAuthUserDto` consumes. Any row that provides them
+ * structurally qualifies — the full model (login/update paths) and the
+ * narrowed GET /me projection (AUTH_USER_PROFILE_SELECT) alike.
+ */
+type AuthUserProjection = Pick<
+  Prisma.UserGetPayload<Record<string, never>>,
+  | 'id'
+  | 'role'
+  | 'status'
+  | 'phone'
+  | 'email'
+  | 'phoneVerified'
+  | 'emailVerified'
+  | 'emailChangePending'
+  | 'createdAt'
+>;
+
 export function toAuthUserDto(
-  user: Prisma.UserGetPayload<Record<string, never>>,
+  user: AuthUserProjection,
   avatarUrl: string | null = null,
   pendingEmail: string | null = null,
 ): AuthUserDto {
