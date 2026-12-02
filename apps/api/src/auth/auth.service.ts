@@ -95,6 +95,19 @@ export const AUTH_USER_PROFILE_SELECT = {
 } satisfies Prisma.UserSelect;
 
 /**
+ * Session-issuance projection: the GET /me shape plus `tokenVersion`,
+ * which the access-token claim must carry. Callers already read (or
+ * write) this exact row inside their own flow — login's `lastLoginAt`
+ * update, refresh's token lookup, register's user create — so passing
+ * the row forward replaces the former extra `user.findUniqueOrThrow`
+ * inside `issueSession` (one cross-region roundtrip saved per session).
+ */
+export const SESSION_USER_SELECT = {
+  ...AUTH_USER_PROFILE_SELECT,
+  tokenVersion: true,
+} satisfies Prisma.UserSelect;
+
+/**
  * Canonicalize a phone to `+<digits>` so that common user variants of the
  * same number resolve to a single stored identity:
  *   "+201001112233", "201001112233", "01001112233" (Egyptian local)
@@ -117,6 +130,31 @@ export function phoneVariants(phone: string): string[] {
   const raw = phone.trim();
   return raw === canonical ? [canonical] : [...new Set([canonical, raw])];
 }
+
+/**
+ * Session-issuance row: the fields `toAuthUserDto` consumes plus
+ * `tokenVersion` for the access-token claim, with the 1:1 role-profile
+ * relations OPTIONAL — callers either read them via SESSION_USER_SELECT
+ * (login update, refresh token lookup) or pass a full model row that
+ * simply lacks them (register's fresh create).
+ */
+type SessionUserRow = Pick<
+  Prisma.UserGetPayload<Record<string, never>>,
+  | 'id'
+  | 'role'
+  | 'status'
+  | 'phone'
+  | 'email'
+  | 'phoneVerified'
+  | 'emailVerified'
+  | 'emailChangePending'
+  | 'createdAt'
+  | 'tokenVersion'
+> & {
+  customerProfile?: { avatarUrl: string | null } | null;
+  technicianProfile?: { avatarUrl: string | null } | null;
+  merchantProfile?: { logoUrl: string | null } | null;
+};
 
 @Injectable()
 export class AuthService {
@@ -182,10 +220,11 @@ export class AuthService {
       await this.issueSignupVerification(user.id, input.email);
     }
 
-    return this.issueSession(
-      { id: user.id, role: user.role as Role, status: user.status as UserStatus },
-      meta,
-    );
+    // Latency chain (perf-remediation): the freshly created row IS the
+    // issuance input (it already carries tokenVersion and
+    // emailChangePending=false), and a just-created account cannot have a
+    // role-profile row yet — avatar null, no profile lookups, no re-read.
+    return this.issueSession(user, meta, { avatarUrl: null });
   }
 
   async login(input: LoginInput, meta: AuthMetadata): Promise<AuthSessionDto> {
@@ -238,15 +277,18 @@ export class AuthService {
 
     await this.loginAttempts.recordSuccess(identifier, ip);
 
-    await this.prisma.user.update({
+    // Latency chain (perf-remediation): the lastLoginAt update IS the
+    // issuance read — the returned row carries tokenVersion, the pending
+    // email-change flag, and the role-profile avatar in the same
+    // roundtrip, replacing the previous separate `user.update` +
+    // `user.findUniqueOrThrow` + avatar lookup inside issueSession.
+    const fresh = await this.prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
+      select: SESSION_USER_SELECT,
     });
 
-    return this.issueSession(
-      { id: user.id, role: user.role as Role, status: user.status as UserStatus },
-      meta,
-    );
+    return this.issueSession(fresh, meta, { avatarUrl: authUserAvatar(fresh) });
   }
 
   /**
@@ -291,9 +333,19 @@ export class AuthService {
 
   async refresh(rawToken: string, meta: AuthMetadata): Promise<AuthSessionDto> {
     const tokenHash = hashToken(rawToken);
+    // Latency chain (perf-remediation): the token lookup IS the issuance
+    // read — the user projection (SESSION_USER_SELECT) rides on the token
+    // row, so no extra `user.findUniqueOrThrow` and no separate avatar
+    // lookup run inside issueSession. One cross-region roundtrip saved.
     const record = await this.prisma.refreshToken.findUnique({
       where: { tokenHash },
-      include: { user: true },
+      select: {
+        id: true,
+        familyId: true,
+        expiresAt: true,
+        revokedAt: true,
+        user: { select: SESSION_USER_SELECT },
+      },
     });
 
     if (!record || record.expiresAt.getTime() <= Date.now()) {
@@ -331,11 +383,10 @@ export class AuthService {
       throw new AuthInvalidException('Refresh token replay detected');
     }
 
-    return this.issueSession(
-      { id: user.id, role: user.role as Role, status: user.status as UserStatus },
-      meta,
-      record.familyId,
-    );
+    return this.issueSession(user, meta, {
+      familyId: record.familyId,
+      avatarUrl: authUserAvatar(user),
+    });
   }
 
   async logout(rawToken: string): Promise<void> {
@@ -480,9 +531,16 @@ export class AuthService {
       data.emailChangePending = true;
     }
 
-    let updated: Prisma.UserGetPayload<Record<string, never>>;
+    let updated: SessionUserRow;
     try {
-      updated = await this.prisma.user.update({ where: { id: userId }, data });
+      // Latency chain (perf-remediation): the update returns the public row
+      // WITH the role-profile avatar (1:1 relations), so the separate
+      // `profileAvatarUrl` lookup disappears from the PATCH path.
+      updated = await this.prisma.user.update({
+        where: { id: userId },
+        data,
+        select: SESSION_USER_SELECT,
+      });
     } catch (error) {
       // Concurrent registration claimed the same contact channel between
       // the check above and this write (P2002 unique violation).
@@ -496,19 +554,16 @@ export class AuthService {
       await this.issueEmailVerification(userId, input.email);
     }
 
-    // The pending-address read (only when a change is actually pending) and
-    // the role-profile avatar read are independent: run them concurrently
-    // instead of back-to-back (one cross-region roundtrip saved on PATCH).
-    const [pendingEmail, avatarUrl] = await Promise.all([
+    // The pending-address read (only when a change is actually pending) is
+    // the only extra lookup left; the avatar arrived with the update row.
+    const pendingEmail =
       emailChanging && input.email !== undefined
-        ? Promise.resolve<string | null>(input.email)
+        ? input.email
         : updated.emailChangePending
-          ? this.pendingEmailFor(userId)
-          : Promise.resolve<string | null>(null),
-      this.profileAvatarUrl(userId, updated.role as Role),
-    ]);
+          ? await this.pendingEmailFor(userId)
+          : null;
 
-    return toAuthUserDto(updated, avatarUrl, pendingEmail);
+    return toAuthUserDto(updated, authUserAvatar(updated), pendingEmail);
   }
 
   /**
@@ -718,49 +773,32 @@ export class AuthService {
   }
 
   /**
-   * Role-appropriate profile image for GET /me (WP-01, D6).
-   *
-   * The avatar lives on the role profile row (customer/technician avatar,
-   * merchant logo) — never on the user record. Other roles keep working:
-   * a missing profile row simply yields `avatarUrl: null` instead of an
-   * error. Stored values are server-issued public URLs (or legacy
-   * read-only values); writes go exclusively through the avatar
-   * endpoints.
+   * Signs the session from a caller-provided user row. Latency chain
+   * (perf-remediation): the row arrives from the caller's own read/write
+   * (register's create, login's lastLoginAt update, refresh's token
+   * lookup) together with the role-profile avatar via the 1:1 relations,
+   * so no extra `user.findUniqueOrThrow` runs here. The refresh-token
+   * write and the (rare) pending-email lookup are independent and run
+   * concurrently. Revocation freshness note: a security event that bumps
+   * `tokenVersion` between the caller's read and the JWT signature still
+   * produces a token the guard rejects on its next use ("Token has been
+   * revoked") — the guard's per-request DB re-check remains the
+   * authoritative revocation boundary, so this read-fold is race-equivalent
+   * to the previous separate re-read, not a weaker contract.
    */
-  private async profileAvatarUrl(userId: string, role: Role): Promise<string | null> {
-    if (role === ROLE.technician) {
-      const row = await this.prisma.technicianProfile.findFirst({
-        where: { userId },
-        select: { avatarUrl: true },
-      });
-      return row?.avatarUrl ?? null;
-    }
-    if (role === ROLE.merchant) {
-      const row = await this.prisma.merchantProfile.findFirst({
-        where: { userId },
-        select: { logoUrl: true },
-      });
-      return row?.logoUrl ?? null;
-    }
-    const row = await this.prisma.customerProfile.findFirst({
-      where: { userId },
-      select: { avatarUrl: true },
-    });
-    return row?.avatarUrl ?? null;
-  }
-
   private async issueSession(
-    userRef: { id: string; role: Role; status: UserStatus },
+    user: SessionUserRow,
     meta: AuthMetadata,
-    familyId?: string,
+    options: { familyId?: string; avatarUrl: string | null },
   ): Promise<AuthSessionDto> {
     const config = getConfig();
-    // Read the current tokenVersion from the database at issuance time so
-    // the access token always carries the latest revocation state, even
-    // if a security event bumped it concurrently with the login flow.
-    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userRef.id } });
     const accessToken = await this.jwt.signAsync(
-      { sub: userRef.id, role: userRef.role, status: userRef.status, tokenVersion: user.tokenVersion },
+      {
+        sub: user.id,
+        role: user.role,
+        status: user.status,
+        tokenVersion: user.tokenVersion,
+      },
       {
         secret: config.auth.accessSecret,
         issuer: config.auth.issuer,
@@ -771,47 +809,49 @@ export class AuthService {
 
     const rawRefresh = generateOpaqueToken(48);
     const tokenHash = hashToken(rawRefresh);
-    const family = familyId ?? randomUUID();
+    const family = options.familyId ?? randomUUID();
     const expiresAt = new Date(Date.now() + config.auth.refreshTtlSeconds * 1000);
-    await this.prisma.refreshToken.create({
-      data: {
-        userId: userRef.id,
-        tokenHash,
-        familyId: family,
-        expiresAt,
-        userAgent: meta.userAgent,
-        ipAddress: meta.ipAddress,
-      },
-    });
-
-    // The two session-read lookups (pending email-change address and the
-    // role-profile avatar) are independent of each other and of the refresh
-    // token write above: issue them concurrently instead of back-to-back
-    // (one cross-region roundtrip saved on login/refresh).
-    const [pendingEmail, avatarUrl] = await Promise.all([
-      user.emailChangePending
-        ? this.pendingEmailFor(userRef.id)
-        : Promise.resolve<string | null>(null),
-      this.profileAvatarUrl(userRef.id, userRef.role),
+    // The pending-email lookup (only when a change is pending) is
+    // independent of the refresh-token write: both run in one concurrent
+    // roundtrip instead of back-to-back.
+    const [, pendingEmail] = await Promise.all([
+      this.prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash,
+          familyId: family,
+          expiresAt,
+          userAgent: meta.userAgent,
+          ipAddress: meta.ipAddress,
+        },
+      }),
+      user.emailChangePending ? this.pendingEmailFor(user.id) : Promise.resolve<string | null>(null),
     ]);
 
     return {
       accessToken,
       refreshToken: rawRefresh,
       expiresIn: config.auth.accessTtlSeconds,
-      user: toAuthUserDto(user, avatarUrl, pendingEmail),
+      user: toAuthUserDto(user, options.avatarUrl, pendingEmail),
     };
   }
 }
 
 /**
- * Role-appropriate avatar from the joined GET /me row (see
- * AUTH_USER_PROFILE_SELECT): technician avatar, merchant logo, or customer
- * avatar. A missing profile row yields null — identical to the per-role
- * `profileAvatarUrl` lookups this replaces on the read path.
+ * Role-appropriate avatar from a joined user row (see
+ * AUTH_USER_PROFILE_SELECT / SESSION_USER_SELECT): technician avatar,
+ * merchant logo, or customer avatar. A missing profile row — or a caller
+ * row that did not join profiles at all (register's fresh create) —
+ * yields null, identical to the per-role lookups this replaces on the
+ * read and issuance paths.
  */
 function authUserAvatar(
-  user: Prisma.UserGetPayload<{ select: typeof AUTH_USER_PROFILE_SELECT }>,
+  user: {
+    role: string;
+    customerProfile?: { avatarUrl: string | null } | null;
+    technicianProfile?: { avatarUrl: string | null } | null;
+    merchantProfile?: { logoUrl: string | null } | null;
+  },
 ): string | null {
   if (user.role === ROLE.technician) {
     return user.technicianProfile?.avatarUrl ?? null;

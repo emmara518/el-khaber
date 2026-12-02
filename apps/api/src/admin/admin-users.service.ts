@@ -81,6 +81,13 @@ export class AdminUsersService {
       subscription,
       productsCount,
       serviceRequestsCount,
+      // The technician's own attached catalog services — never the global
+      // service-catalog size (docs/09 §5 user detail). Latency chain
+      // (perf-remediation): the count rides on the parallel batch via the
+      // relation filter `technician: { userId }` instead of a dependent
+      // second roundtrip after the profile read; a non-technician matches
+      // nothing (count 0), the same value the conditional returned.
+      technicianServicesCount,
     ] = await Promise.all([
       this.prisma.customerProfile.findFirst({ where: { userId: id } }),
       this.prisma.technicianProfile.findFirst({
@@ -120,15 +127,10 @@ export class AdminUsersService {
       this.prisma.serviceRequest.count({
         where: { OR: [{ customerId: id }, { technician: { userId: id } }] },
       }),
+      this.prisma.technicianService.count({
+        where: { technician: { userId: id } },
+      }),
     ]);
-    // The technician's own attached catalog services — never the global
-    // service-catalog size (docs/09 §5 user detail).
-    const technicianServicesCount =
-      technicianProfile === null
-        ? 0
-        : await this.prisma.technicianService.count({
-            where: { technicianId: technicianProfile.id },
-          });
     return {
       user,
       profile,

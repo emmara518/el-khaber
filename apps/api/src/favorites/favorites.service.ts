@@ -64,6 +64,31 @@ const FAVORITE_SELECT = {
   },
 } satisfies Prisma.FavoriteSelect;
 
+/**
+ * Summary projections for the create path. They are byte-identical to the
+ * corresponding branches of `FAVORITE_SELECT`, so a favorite created in
+ * memory from the target lookup (`toSummaryDto`) yields the same DTO the
+ * previous post-create `readSummary` roundtrip produced — without the
+ * extra cross-region read.
+ */
+const SUMMARY_TECHNICIAN_SELECT = {
+  id: true,
+  displayName: true,
+  avatarUrl: true,
+  ratingAverage: true,
+  ratingCount: true,
+  services: {
+    where: { isActive: true },
+    select: { service: { select: { nameAr: true } } },
+  },
+} satisfies Prisma.TechnicianProfileSelect;
+
+const SUMMARY_MERCHANT_SELECT = {
+  id: true,
+  businessName: true,
+  logoUrl: true,
+} satisfies Prisma.MerchantProfileSelect;
+
 type FavoriteRow = Prisma.FavoriteGetPayload<{ select: typeof FAVORITE_SELECT }>;
 
 function toSummaryDto(row: FavoriteRow): FavoriteSummaryDto {
@@ -169,27 +194,37 @@ export class FavoritesService {
     technicianId: string,
   ): Promise<FavoriteSummaryDto> {
     // Favoritable = a real, active, VERIFIED technician (public-visibility rule).
-    const technician = await this.prisma.technicianProfile.findFirst({
-      where: { id: technicianId, verificationStatus: 'verified', user: { status: 'active' } },
-      select: { id: true },
-    });
+    // Latency chain (perf-remediation): the favoritability lookup and the
+    // duplicate pre-check are independent reads — they run concurrently
+    // (one cross-region roundtrip instead of two). The technician select
+    // carries the summary fields (display name, avatar, rating, active
+    // services), so the post-create summary read is replaced by in-memory
+    // assembly — the response contract is byte-identical.
+    const [technician, duplicate] = await Promise.all([
+      this.prisma.technicianProfile.findFirst({
+        where: { id: technicianId, verificationStatus: 'verified', user: { status: 'active' } },
+        select: SUMMARY_TECHNICIAN_SELECT,
+      }),
+      this.prisma.favorite.findFirst({
+        where: { userId, technicianId },
+        select: { id: true },
+      }),
+    ]);
     if (technician === null) {
       throw new NotFoundException('Technician not found');
     }
-    const duplicate = await this.prisma.favorite.findFirst({
-      where: { userId, technicianId: technician.id },
-      select: { id: true },
-    });
     if (duplicate !== null) {
       throw new ConflictException('Already in favorites');
     }
     let favoriteId: string;
+    let createdAt: Date;
     try {
       const created = await this.prisma.favorite.create({
         data: { userId, technicianId: technician.id },
-        select: { id: true },
+        select: { id: true, createdAt: true },
       });
       favoriteId = created.id;
+      createdAt = created.createdAt;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         throw new ConflictException('Already in favorites');
@@ -203,7 +238,7 @@ export class FavoritesService {
       action: 'favorites.add',
       after: { kind: 'technician', technicianId: technician.id },
     });
-    return this.readSummary(favoriteId);
+    return toSummaryDto({ id: favoriteId, createdAt, technician, merchant: null });
   }
 
   private async createForMerchant(
@@ -211,27 +246,33 @@ export class FavoritesService {
     merchantId: string,
   ): Promise<FavoriteSummaryDto> {
     // Favoritable = a real merchant profile with an active account.
-    const merchant = await this.prisma.merchantProfile.findFirst({
-      where: { id: merchantId, user: { status: 'active' } },
-      select: { id: true },
-    });
+    // Same concurrent favoritability + duplicate reads and in-memory
+    // summary assembly as the technician path.
+    const [merchant, duplicate] = await Promise.all([
+      this.prisma.merchantProfile.findFirst({
+        where: { id: merchantId, user: { status: 'active' } },
+        select: SUMMARY_MERCHANT_SELECT,
+      }),
+      this.prisma.favorite.findFirst({
+        where: { userId, merchantId },
+        select: { id: true },
+      }),
+    ]);
     if (merchant === null) {
       throw new NotFoundException('Merchant not found');
     }
-    const duplicate = await this.prisma.favorite.findFirst({
-      where: { userId, merchantId: merchant.id },
-      select: { id: true },
-    });
     if (duplicate !== null) {
       throw new ConflictException('Already in favorites');
     }
     let favoriteId: string;
+    let createdAt: Date;
     try {
       const created = await this.prisma.favorite.create({
         data: { userId, merchantId: merchant.id },
-        select: { id: true },
+        select: { id: true, createdAt: true },
       });
       favoriteId = created.id;
+      createdAt = created.createdAt;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         throw new ConflictException('Already in favorites');
@@ -245,14 +286,6 @@ export class FavoritesService {
       action: 'favorites.add',
       after: { kind: 'merchant', merchantId: merchant.id },
     });
-    return this.readSummary(favoriteId);
-  }
-
-  private async readSummary(favoriteId: string): Promise<FavoriteSummaryDto> {
-    const row = await this.prisma.favorite.findFirstOrThrow({
-      where: { id: favoriteId },
-      select: FAVORITE_SELECT,
-    });
-    return toSummaryDto(row);
+    return toSummaryDto({ id: favoriteId, createdAt, technician: null, merchant });
   }
 }

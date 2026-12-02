@@ -138,47 +138,61 @@ export class ServiceRequestsService {
   async create(customerId: string, input: CreateServiceRequestInput): Promise<ServiceRequestDto> {
     // Referential validation with explicit, ownership-aware lookups. A
     // non-existent or non-owned reference is a 404 — never a raw FK error.
-    const technician = await this.prisma.technicianProfile.findFirst({
-      where: { id: input.technician_id, verificationStatus: 'verified' },
-      select: { id: true, userId: true },
-    });
+    // Latency chain (perf-remediation): the five reference reads are
+    // independent (each filters on values from the request payload, never
+    // on another lookup's result), so they run in ONE concurrent
+    // roundtrip instead of back-to-back; the canonical error precedence
+    // below is unchanged (technician → location → category → service →
+    // fault), and service/fault are still only queried when provided.
+    const [technician, location, category, service, fault] = await Promise.all([
+      this.prisma.technicianProfile.findFirst({
+        where: { id: input.technician_id, verificationStatus: 'verified' },
+        select: { id: true, userId: true },
+      }),
+      this.prisma.location.findFirst({
+        where: { id: input.location_id, userId: customerId },
+        select: { id: true },
+      }),
+      this.prisma.applianceCategory.findFirst({
+        where: { id: input.appliance_category_id },
+        select: { id: true },
+      }),
+      input.service_id !== undefined
+        ? this.prisma.service.findFirst({
+            where: { id: input.service_id, applianceCategoryId: input.appliance_category_id },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+      input.fault_id !== undefined
+        ? this.prisma.fault.findFirst({
+            where: { id: input.fault_id, applianceCategoryId: input.appliance_category_id },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
     if (technician === null) {
       throw new NotFoundException('Technician not found');
     }
-    const location = await this.prisma.location.findFirst({
-      where: { id: input.location_id, userId: customerId },
-      select: { id: true },
-    });
     if (location === null) {
       // Ownership + existence in one check (IDOR-safe).
       throw new NotFoundException('Location not found');
     }
-    const category = await this.prisma.applianceCategory.findFirst({
-      where: { id: input.appliance_category_id },
-      select: { id: true },
-    });
     if (category === null) {
       throw new NotFoundException('Appliance category not found');
     }
-    if (input.service_id !== undefined) {
-      const service = await this.prisma.service.findFirst({
-        where: { id: input.service_id, applianceCategoryId: input.appliance_category_id },
-        select: { id: true },
-      });
-      if (service === null) {
-        throw new NotFoundException('Service not found');
-      }
+    if (service === null && input.service_id !== undefined) {
+      throw new NotFoundException('Service not found');
     }
-    if (input.fault_id !== undefined) {
-      const fault = await this.prisma.fault.findFirst({
-        where: { id: input.fault_id, applianceCategoryId: input.appliance_category_id },
-        select: { id: true },
-      });
-      if (fault === null) {
-        throw new NotFoundException('Fault not found');
-      }
+    if (fault === null && input.fault_id !== undefined) {
+      throw new NotFoundException('Fault not found');
     }
 
+    // Latency chain (perf-remediation): the create selects the FULL detail
+    // projection and the history insert returns its own row, so the
+    // former post-transaction `detail()` re-read is replaced by in-memory
+    // assembly — identical DTO (the created request is by definition
+    // visible to its creating customer, and its history is exactly the
+    // one entry created here).
     const created = await this.prisma.$transaction(async (tx) => {
       const row = await tx.serviceRequest.create({
         data: {
@@ -193,15 +207,16 @@ export class ServiceRequestsService {
           locationId: input.location_id,
           scheduledAt: input.scheduled_at,
         },
-        select: { id: true },
+        select: DETAIL_SELECT,
       });
-      await tx.serviceRequestStatusHistory.create({
+      const historyRow = await tx.serviceRequestStatusHistory.create({
         data: {
           serviceRequestId: row.id,
           fromStatus: null,
           toStatus: 'pending',
           changedByUserId: customerId,
         },
+        select: { id: true, createdAt: true },
       });
       // Business event → persisted notification, same transaction (WP-2A):
       // the targeted technician's USER account (derived from the request's
@@ -217,10 +232,21 @@ export class ServiceRequestsService {
         },
         tx,
       );
-      return row;
+      return { row, historyRow };
     });
 
-    return this.detailForCustomer(created.id, customerId);
+    return {
+      ...toDetailDto(created.row),
+      history: [
+        {
+          id: created.historyRow.id,
+          fromStatus: null,
+          toStatus: 'pending' as const,
+          changedByUserId: customerId,
+          createdAt: created.historyRow.createdAt.toISOString(),
+        },
+      ],
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -340,10 +366,6 @@ export class ServiceRequestsService {
       ...toDetailDto(row),
       history: history.map((h) => ({ ...h, createdAt: h.createdAt.toISOString() })),
     };
-  }
-
-  private async detailForCustomer(id: string, customerId: string): Promise<ServiceRequestDto> {
-    return this.detail({ id: customerId, role: 'customer' }, id);
   }
 
   // ---------------------------------------------------------------------------

@@ -265,6 +265,25 @@ describe('AuthService tokenVersion issuance and revocation', () => {
   it('embeds the database tokenVersion in the issued access token', async () => {
     const jwt = new JwtService(USER_JWT_CONFIG);
     const passwordHash = await hashPassword('sup3rsecretP4ss');
+    // Latency chain (perf-remediation): the login's lastLoginAt update IS
+    // the issuance read — the returned row (SESSION_USER_SELECT) carries
+    // the DB tokenVersion the access token must embed, plus the 1:1 role
+    // profile relations for the avatar (absent here → avatarUrl null).
+    const update = vi.fn(async () => ({
+      id: 'u1',
+      email: 'u@example.com',
+      role: 'customer',
+      status: 'active',
+      tokenVersion: 0,
+      phone: null,
+      phoneVerified: false,
+      emailVerified: false,
+      emailChangePending: false,
+      createdAt: new Date(),
+      customerProfile: null,
+      technicianProfile: null,
+      merchantProfile: null,
+    }));
     const prisma = {
       user: {
         findFirst: vi.fn(async () => ({
@@ -274,23 +293,9 @@ describe('AuthService tokenVersion issuance and revocation', () => {
           role: 'customer',
           status: 'active',
         })),
-        update: vi.fn(async () => undefined),
-        findUniqueOrThrow: vi.fn(async () => ({
-          id: 'u1',
-          email: 'u@example.com',
-          role: 'customer',
-          status: 'active',
-          tokenVersion: 0,
-          phone: null,
-          phoneVerified: false,
-          emailVerified: false,
-          createdAt: new Date(),
-        })),
+        update,
       },
       refreshToken: { create: vi.fn(async () => undefined) },
-      // WP-01: issueSession resolves the role-appropriate profile image;
-      // no profile row here â†’ avatarUrl: null (covered explicitly).
-      customerProfile: { findFirst: vi.fn(async () => null) },
     } as unknown as PrismaService;
 
     const service = new AuthService(prisma, jwt, makeLoginAttempts());
@@ -301,6 +306,15 @@ describe('AuthService tokenVersion issuance and revocation', () => {
 
     const payload = jwt.decode(session.accessToken) as { tokenVersion: number };
     expect(payload.tokenVersion).toBe(0);
+    // The issuance row comes from the lastLoginAt update itself — no
+    // separate user re-read runs inside issueSession.
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'u1' },
+        data: { lastLoginAt: expect.any(Date) },
+        select: expect.objectContaining({ tokenVersion: true, customerProfile: expect.anything() }),
+      }),
+    );
   });
 
   it('revokeAllSessions increments tokenVersion', async () => {

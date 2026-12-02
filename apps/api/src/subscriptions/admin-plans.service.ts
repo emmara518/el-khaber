@@ -250,27 +250,32 @@ export class AdminPlansService {
     planId: string,
     input: AdminPlanEntitlementAttachInput,
   ): Promise<Record<string, unknown>> {
-    const plan = await this.prisma.subscriptionPlan.findFirst({
-      where: { id: planId },
-      select: { id: true, code: true },
-    });
+    // Latency chain (perf-remediation): plan, entitlement, and existing-link
+    // lookups are independent reads — one concurrent roundtrip instead of
+    // three sequential ones; the canonical error precedence is unchanged.
+    const [plan, entitlement, existing] = await Promise.all([
+      this.prisma.subscriptionPlan.findFirst({
+        where: { id: planId },
+        select: { id: true, code: true },
+      }),
+      this.prisma.entitlement.findFirst({
+        where: { id: input.entitlement_id },
+        select: { id: true, code: true, nameAr: true, isActive: true },
+      }),
+      this.prisma.planEntitlement.findFirst({
+        where: { planId, entitlementId: input.entitlement_id },
+        select: { planId: true },
+      }),
+    ]);
     if (plan === null) {
       throw new NotFoundException('Plan not found');
     }
-    const entitlement = await this.prisma.entitlement.findFirst({
-      where: { id: input.entitlement_id },
-      select: { id: true, code: true, nameAr: true, isActive: true },
-    });
     if (entitlement === null) {
       throw new NotFoundException('Entitlement not found');
     }
     if (!entitlement.isActive) {
       throw new ConflictException('Entitlement is not active');
     }
-    const existing = await this.prisma.planEntitlement.findFirst({
-      where: { planId, entitlementId: input.entitlement_id },
-      select: { planId: true },
-    });
     if (existing !== null) {
       throw new ConflictException('Entitlement is already attached to this plan');
     }

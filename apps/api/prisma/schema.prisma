@@ -425,6 +425,12 @@ model TechnicianProfile {
   @@index([verificationStatus])
   @@index([ratingAverage])
   @@index([availabilityStatus])
+  // DB-010 (perf-remediation): the public discovery list filters
+  // verificationStatus='verified' and orders by ratingAverage DESC NULLS
+  // LAST (then ratingCount, id). The composite index lets PostgreSQL serve
+  // the filter + leading sort from the index instead of scanning and
+  // sorting all verified technicians per request.
+  @@index([verificationStatus, ratingAverage(sort: Desc, nulls: Last)])
   @@map("technician_profiles")
 }
 

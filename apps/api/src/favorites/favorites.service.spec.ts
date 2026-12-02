@@ -4,6 +4,12 @@
  * Prisma + Audit are fully mocked (no database, no network): favoritable
  * validation, duplicate handling, ownership on delete, and audit events
  * are verified against a stubbed client.
+ *
+ * Latency chain (perf-remediation): the create path resolves the target
+ * summary from the SAME favoritability lookup (concurrent with the
+ * duplicate pre-check) and assembles the DTO in memory after the create —
+ * the specs below assert that contract (no post-create re-read) plus the
+ * unchanged 404/409/audit behavior.
  */
 
 import 'reflect-metadata';
@@ -74,6 +80,21 @@ function technicianRow(overrides: Record<string, unknown> = {}): Record<string, 
   };
 }
 
+/** The technician SUMMARY projection the favoritability lookup returns. */
+function technicianSummaryRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: TECHNICIAN,
+    displayName: 'فني معتمد',
+    avatarUrl: 'https://cdn.example.com/a.png',
+    ratingAverage: 4.5,
+    ratingCount: 12,
+    services: [{ service: { nameAr: 'صيانة غسالات' } }],
+    ...overrides,
+  };
+}
+
+const CREATED_AT = new Date('2026-12-01T08:30:00.000Z');
+
 beforeEach(() => {
   vi.restoreAllMocks();
 });
@@ -81,20 +102,22 @@ beforeEach(() => {
 describe('FavoritesService.create — technician targets', () => {
   it('creates a technician favorite and audits favorites.add', async () => {
     const m = createService();
-    m.technicianProfile.findFirst.mockResolvedValueOnce({ id: TECHNICIAN });
+    m.technicianProfile.findFirst.mockResolvedValueOnce(technicianSummaryRow());
     m.favorite.findFirst.mockResolvedValueOnce(null); // no duplicate
-    m.favorite.create.mockResolvedValueOnce({ id: FAVORITE });
-    m.favorite.findFirstOrThrow.mockResolvedValueOnce(technicianRow());
+    m.favorite.create.mockResolvedValueOnce({ id: FAVORITE, createdAt: CREATED_AT });
 
     const summary = await m.service.create(CUSTOMER, { technician_id: TECHNICIAN });
 
     expect(summary.id).toBe(FAVORITE);
     expect(summary.kind).toBe('technician');
+    expect(summary.createdAt).toBe(CREATED_AT.toISOString());
+    expect(summary.technician?.displayName).toBe('فني معتمد');
     expect(summary.technician?.servicesAr).toEqual(['صيانة غسالات']);
+    expect(summary.technician?.ratingAverage).toBe(4.5);
     expect(summary.merchant).toBeNull();
     expect(m.favorite.create).toHaveBeenCalledWith({
       data: { userId: CUSTOMER, technicianId: TECHNICIAN },
-      select: { id: true },
+      select: { id: true, createdAt: true },
     });
     expect(m.auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -107,9 +130,25 @@ describe('FavoritesService.create — technician targets', () => {
     );
   });
 
+  it('resolves the target and duplicate check concurrently, without a post-create re-read', async () => {
+    const m = createService();
+    m.technicianProfile.findFirst.mockResolvedValueOnce(technicianSummaryRow());
+    m.favorite.findFirst.mockResolvedValueOnce(null);
+    m.favorite.create.mockResolvedValueOnce({ id: FAVORITE, createdAt: CREATED_AT });
+
+    await m.service.create(CUSTOMER, { technician_id: TECHNICIAN });
+
+    // One favoritability read + one duplicate read (the concurrent pair),
+    // one create — and NO summary re-read after the create.
+    expect(m.technicianProfile.findFirst).toHaveBeenCalledTimes(1);
+    expect(m.favorite.findFirst).toHaveBeenCalledTimes(1);
+    expect(m.favorite.create).toHaveBeenCalledTimes(1);
+    expect(m.favorite.findFirstOrThrow).not.toHaveBeenCalled();
+  });
+
   it('rejects a duplicate with 409 (pre-check), without creating or auditing', async () => {
     const m = createService();
-    m.technicianProfile.findFirst.mockResolvedValueOnce({ id: TECHNICIAN });
+    m.technicianProfile.findFirst.mockResolvedValueOnce(technicianSummaryRow());
     m.favorite.findFirst.mockResolvedValueOnce({ id: FAVORITE }); // already favorited
 
     await expect(
@@ -121,7 +160,7 @@ describe('FavoritesService.create — technician targets', () => {
 
   it('maps the DB unique-constraint race to 409 as well', async () => {
     const m = createService();
-    m.technicianProfile.findFirst.mockResolvedValueOnce({ id: TECHNICIAN });
+    m.technicianProfile.findFirst.mockResolvedValueOnce(technicianSummaryRow());
     m.favorite.findFirst.mockResolvedValueOnce(null); // race: duplicate created concurrently
     m.favorite.create.mockRejectedValueOnce({ code: 'P2002' });
 
@@ -155,29 +194,29 @@ describe('FavoritesService.create — technician targets', () => {
     };
     expect(args.where.verificationStatus).toBe('verified');
     expect(args.where.user.status).toBe('active');
-  });});
+  });
+});
 
 describe('FavoritesService.create — merchant targets', () => {
   it('creates a merchant favorite and audits favorites.add', async () => {
     const m = createService();
-    m.merchantProfile.findFirst.mockResolvedValueOnce({ id: MERCHANT });
+    m.merchantProfile.findFirst.mockResolvedValueOnce({
+      id: MERCHANT,
+      businessName: 'متجر الخبير',
+      logoUrl: null,
+    });
     m.favorite.findFirst.mockResolvedValueOnce(null);
-    m.favorite.create.mockResolvedValueOnce({ id: FAVORITE });
-    m.favorite.findFirstOrThrow.mockResolvedValueOnce(
-      technicianRow({
-        technician: null,
-        merchant: { id: MERCHANT, businessName: 'متجر الخبير', logoUrl: null },
-      }),
-    );
+    m.favorite.create.mockResolvedValueOnce({ id: FAVORITE, createdAt: CREATED_AT });
 
     const summary = await m.service.create(CUSTOMER, { merchant_id: MERCHANT });
 
     expect(summary.kind).toBe('merchant');
     expect(summary.merchant?.businessName).toBe('متجر الخبير');
     expect(summary.technician).toBeNull();
+    expect(m.favorite.findFirstOrThrow).not.toHaveBeenCalled();
     expect(m.favorite.create).toHaveBeenCalledWith({
       data: { userId: CUSTOMER, merchantId: MERCHANT },
-      select: { id: true },
+      select: { id: true, createdAt: true },
     });
     expect(m.auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -198,7 +237,11 @@ describe('FavoritesService.create — merchant targets', () => {
 
   it('rejects a duplicate merchant favorite with 409', async () => {
     const m = createService();
-    m.merchantProfile.findFirst.mockResolvedValueOnce({ id: MERCHANT });
+    m.merchantProfile.findFirst.mockResolvedValueOnce({
+      id: MERCHANT,
+      businessName: 'متجر الخبير',
+      logoUrl: null,
+    });
     m.favorite.findFirst.mockResolvedValueOnce({ id: FAVORITE });
 
     await expect(

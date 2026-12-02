@@ -93,8 +93,11 @@ export class SubscriptionsService {
    * review). Inactive plans can never yield an active subscription.
    */
   async getCurrent(userId: string): Promise<Record<string, unknown> | null> {
-    // WP-7 D6: persist expiry lazily when the lifecycle is evaluated.
-    await this.expireOverdue(userId);
+    // Latency chain (perf-remediation): the lifecycle read runs first; the
+    // WP-7 D6 write-through runs ONLY when the read reveals an overdue
+    // active row, and the status correction is applied in memory — the
+    // common (not-overdue) case costs one roundtrip instead of two, while
+    // an overdue subscription is still never presented as active.
     const row = await this.prisma.subscription.findFirst({
       where: { userId, status: { in: ['active', 'pending', 'expired'] } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -125,9 +128,42 @@ export class SubscriptionsService {
     if (row === null) {
       return null;
     }
+    if (row.status === 'active' && row.currentPeriodEnd.getTime() <= Date.now()) {
+      // Persist expiry lazily (WP-7 D6). The update flips only the status,
+      // so every other field of the already-read row is still current.
+      await this.expireOverdue(userId);
+      return this.toCurrentDto(row, 'expired');
+    }
+    return this.toCurrentDto(row, row.status);
+  }
+
+  /** Maps the read row onto the CurrentSubscriptionDto (status injectable). */
+  private toCurrentDto(
+    row: {
+      id: string;
+      startedAt: Date;
+      currentPeriodStart: Date;
+      currentPeriodEnd: Date;
+      renewalEnabled: boolean;
+      cancelledAt: Date | null;
+      createdAt: Date;
+      plan: {
+        id: string;
+        code: string;
+        nameAr: string;
+        nameEn: string | null;
+        role: string;
+        price: Prisma.Decimal;
+        currency: string;
+        billingInterval: string;
+        isActive: boolean;
+      };
+    },
+    status: string,
+  ): Record<string, unknown> {
     return {
       id: row.id,
-      status: row.status,
+      status,
       startedAt: row.startedAt.toISOString(),
       currentPeriodStart: row.currentPeriodStart.toISOString(),
       currentPeriodEnd: row.currentPeriodEnd.toISOString(),
@@ -163,34 +199,37 @@ export class SubscriptionsService {
 
   /** Effective entitlement codes: active-plan entitlements ∪ manual grants. */
   async effectiveEntitlementCodes(userId: string, role: UserRole): Promise<string[]> {
-    // Never count an expired subscription as active (WP-7 D1/D6).
-    await this.expireOverdue(userId);
+    // Latency chain (perf-remediation): the WP-7 D6 expiry write-through is
+    // independent of BOTH reads below — the subscription read already
+    // excludes overdue rows via `currentPeriodEnd > now`, and the grants
+    // read does not touch subscriptions — so all three run in ONE
+    // concurrent roundtrip instead of write-then-read-then-read.
+    const [subscription, grants] = await Promise.all([
+      this.prisma.subscription.findFirst({
+        where: {
+          userId,
+          status: 'active',
+          currentPeriodEnd: { gt: new Date() },
+          plan: { isActive: true, role },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
+          plan: { select: { entitlements: { select: { entitlement: { select: { code: true } } } } } },
+        },
+      }),
+      this.prisma.entitlementGrant.findMany({
+        where: { userId, entitlement: { isActive: true } },
+        select: { entitlement: { select: { code: true } } },
+      }),
+      this.expireOverdue(userId),
+    ]);
     const codes = new Set<string>();
-
-    const subscription = await this.prisma.subscription.findFirst({
-      where: {
-        userId,
-        status: 'active',
-        currentPeriodEnd: { gt: new Date() },
-        plan: { isActive: true, role },
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: {
-        plan: { select: { entitlements: { select: { entitlement: { select: { code: true } } } } } },
-      },
-    });
     for (const pe of subscription?.plan.entitlements ?? []) {
       codes.add(pe.entitlement.code);
     }
-
-    const grants = await this.prisma.entitlementGrant.findMany({
-      where: { userId, entitlement: { isActive: true } },
-      select: { entitlement: { select: { code: true } } },
-    });
     for (const grant of grants) {
       codes.add(grant.entitlement.code);
     }
-
     return [...codes].sort();
   }
 
