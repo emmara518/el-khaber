@@ -1,21 +1,17 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { lazyScreen } from '@/ui/lazy-screen';
 
-import { useSafeBack } from '../../../src/features/customer/components/use-safe-back';
-import { StoreProductScreen } from '../../../src/features/store/store-product-screen';
+const Screen = lazyScreen(
+  () => import('@/features/store/screens').then((m) => ({ default: m.StoreProductRouteScreen })),
+);
 
-/** Route entry: Technician Store product detail. */
+/**
+ * Route entry: Technician Store product detail.
+ *
+ * The screen implementation lives behind a lazy route chunk
+ * (perf-remediation sprint 2026-12-02): this route file stays in the
+ * entry bundle for the router table + static HTML shell, while the
+ * feature module is fetched on first navigation to this route.
+ */
 export default function TechnicianStoreProductRoute() {
-  const router = useRouter();
-  const params = useLocalSearchParams<{ id?: string }>();
-  const productId = typeof params.id === 'string' ? params.id : '';
-  const back = useSafeBack('/(technician)/store');
-  return (
-    <StoreProductScreen
-      role="technician"
-      productId={productId}
-      onPressNotifications={() => router.push('/(technician)/notifications')}
-      onPressAvatar={() => router.push('/(technician)/profile')}
-      onBack={back}
-    />
-  );
+  return <Screen role="technician" />;
 }

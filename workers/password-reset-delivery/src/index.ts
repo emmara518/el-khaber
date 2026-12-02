@@ -53,6 +53,9 @@ export interface Env {
   /** Owner-approved sender. Must be an Active sender in Mailjet. */
   MAILJET_FROM_EMAIL?: string;
   MAILJET_FROM_NAME?: string;
+  /** Legacy deployed Worker variable names; kept for live compatibility. */
+  MAILJET_SENDER_EMAIL?: string;
+  MAILJET_SENDER_NAME?: string;
   /** Legacy Resend path (kept for compatibility, not selected by default). */
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
@@ -194,11 +197,13 @@ async function sendViaMailjet(
 ): Promise<boolean> {
   const apiKey = env.MAILJET_API_KEY?.trim() ?? '';
   const apiSecret = env.MAILJET_API_SECRET?.trim() ?? '';
-  const fromEmail = env.MAILJET_FROM_EMAIL?.trim() ?? '';
+  const fromEmail = (env.MAILJET_FROM_EMAIL ?? env.MAILJET_SENDER_EMAIL)?.trim() ?? '';
   if (apiKey.length === 0 || apiSecret.length === 0 || fromEmail.length === 0) {
     return false;
   }
   const copy = copyFor(purpose);
+  const fromName =
+    env.MAILJET_FROM_NAME?.trim() || env.MAILJET_SENDER_NAME?.trim() || DEFAULT_FROM_NAME;
   const res = await fetch(MAILJET_ENDPOINT, {
     method: 'POST',
     headers: {
@@ -210,7 +215,7 @@ async function sendViaMailjet(
         {
           From: {
             Email: fromEmail,
-            Name: env.MAILJET_FROM_NAME?.trim() || DEFAULT_FROM_NAME,
+            Name: fromName,
           },
           To: [{ Email: to }],
           Subject: copy.subject,

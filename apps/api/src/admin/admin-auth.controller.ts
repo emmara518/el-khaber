@@ -53,6 +53,7 @@ export class AdminAuthController {
   @ApiEnvelopeOk('AdminMfaChallengeDto', 200, 'Admin MFA challenge; a session is issued only after code verification.')
   @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
   @ApiEnvelopeError(401, 'Invalid credentials.')
+  @ApiEnvelopeError(429, 'Login locked after repeated failures (Retry-After header; canonical envelope).')
   login(
     @Body() body: AdminLoginInput,
     @Req() req: Request,

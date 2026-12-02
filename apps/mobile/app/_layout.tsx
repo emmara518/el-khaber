@@ -1,3 +1,5 @@
+import { Analytics } from '@vercel/analytics/dist/react/index.js';
+import { SpeedInsights } from '@vercel/speed-insights/dist/react/index.js';
 import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import Head from 'expo-router/head';
 import { StatusBar } from 'expo-status-bar';
@@ -6,12 +8,43 @@ import { I18nManager, Platform, StyleSheet, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+
 import { groupForSegments, resolveRouteForSession } from '../src/features/auth/role-routing';
 import { useI18n } from '../src/i18n/use-i18n';
 import { useAuthStore } from '../src/lib/auth-store';
 import { AppErrorBoundary } from '../src/ui/app-error-boundary';
 import { APP_DOCUMENT_TITLE } from '../src/ui/app-title';
-import { useAppFonts } from '../src/ui/fonts';
+import { useAppFonts, useDeferredAppFonts } from '../src/ui/fonts';
+
+/**
+ * Real-user monitoring (web, production only).
+ *
+ * The official Vercel packages wired at the export root: @vercel/analytics
+ * (page views + custom events) and @vercel/speed-insights (Core Web
+ * Vitals). Both are free-tier; the components mount client-side and
+ * inject their `/_vercel/...` collector scripts, so they are inert on
+ * non-Vercel hosts and only activate after the NEXT deploy of the UAT
+ * web export (authorized by the performance-remediation sprint, Phase 4).
+ * Guarded to production so local/dev sessions never beacon.
+ *
+ * The imports target the packages' React entry files directly: metro in
+ * Expo SDK 52 does not enable `unstable_enablePackageExports`, so the
+ * documented `@vercel/analytics/react` subpath is not resolvable there
+ * (and enabling exports globally would break the pinned
+ * `@expo/vector-icons` deep imports, whose `exports: null` forbids
+ * subpaths). Version-pinned in the lockfile; revisit on an SDK upgrade.
+ */
+function VercelRum() {
+  if (Platform.OS !== 'web' || process.env.NODE_ENV !== 'production') {
+    return null;
+  }
+  return (
+    <>
+      <Analytics />
+      <SpeedInsights />
+    </>
+  );
+}
 
 /**
  * Root layout — single multi-role app (docs/01_PROJECT.md §2).
@@ -28,6 +61,9 @@ import { useAppFonts } from '../src/ui/fonts';
  */
 export default function RootLayout() {
   const { loaded: fontsLoaded, error: fontError } = useAppFonts();
+  // Deferred families (Bold/ExtraBold/display) load async — they never
+  // gate first paint; text set in those weights swaps in when ready.
+  useDeferredAppFonts();
   if (I18nManager.isRTL === false) {
     I18nManager.allowRTL(true);
     I18nManager.forceRTL(true);
@@ -48,6 +84,7 @@ export default function RootLayout() {
             <title>{APP_DOCUMENT_TITLE}</title>
           </Head>
         ) : null}
+        <VercelRum />
         <MainLandmark>
           <AppErrorBoundary>
             <AuthGate />

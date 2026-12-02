@@ -17,6 +17,7 @@ import { requestIdMiddleware } from './common/request-id.middleware';
 import { securityHeaders } from './common/security-headers.middleware';
 import { UuidParamPipe } from './common/uuid-param.pipe';
 import { PrismaModule } from './database/prisma.module';
+import { FavoritesModule } from './favorites/favorites.module';
 import { HealthModule } from './health/health.module';
 import { KycModule } from './kyc/kyc.module';
 import { LocationsModule } from './locations/locations.module';
@@ -49,6 +50,7 @@ import type { MiddlewareConsumer, NestModule } from '@nestjs/common';
     StoreModule,
     ChatModule,
     ReviewsModule,
+    FavoritesModule,
     NotificationsModule,
     SubscriptionsModule,
     TechnicianModule,

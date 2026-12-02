@@ -17,6 +17,18 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private readonly logger = new Logger(PrismaService.name);
   private connected = false;
 
+  constructor() {
+    super({
+      // Serverless + pooled connections make interactive transactions slower
+      // than Prisma's 5s default: first-query connection setup, storage
+      // integrity re-hashing, and notification fan-out all run inside
+      // transactions. 20s keeps those flows reliable without weakening any
+      // consistency guarantee (the timeout only bounds how long the
+      // transaction may run, not what it may change).
+      transactionOptions: { maxWait: 5000, timeout: 20000 },
+    });
+  }
+
   async onModuleInit(): Promise<void> {
     if (process.env['OPENAPI_GENERATION'] === '1') {
       return;

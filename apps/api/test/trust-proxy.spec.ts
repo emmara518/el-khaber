@@ -12,8 +12,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  *      - hops = 0: direct traffic, the header must be IGNORED entirely.
  *      - hops = 1: req.ip = the RIGHTMOST X-Forwarded-For entry, i.e. the
  *        value the (single) trusted proxy appended — attacker-supplied
- *        entries further left must NOT win (RealRender appends the real
- *        client IP, so spoofing cannot move the resolved address).
+ *        entries further left must NOT win. Vercel overwrites
+ *        X-Forwarded-For with the address it observed, so a spoofed header
+ *        neither survives nor moves the resolved address.
  *      - hops too large (e.g. 2 when only 1 trusted proxy exists):
  *        documented behavior — the resolved client becomes attacker-
  *        controllable. This case exists as a regression contract that the
@@ -58,7 +59,7 @@ async function loadConfig(overrides: Record<string, string | undefined>) {
 }
 
 describe('trust proxy configuration (AUD-007)', () => {
-  it('defaults to 1 trusted hop in production (single Render proxy)', async () => {
+  it('defaults to 1 trusted hop in production (single Vercel edge)', async () => {
     const { config } = await loadConfig({ NODE_ENV: 'production', TRUST_PROXY_HOPS: undefined });
     expect(config.trustProxyHops).toBe(1);
   });
@@ -122,8 +123,8 @@ describe('express numeric trust proxy semantics (AUD-007)', () => {
 
   it('hops=1 resolves the proxy-appended client and blocks left-padded spoofing', async () => {
     const server = makeProbeServer(1);
-    // Header as Render would deliver it: attacker-supplied entries first,
-    // Render-appended observation LAST (rightmost).
+    // Header as Vercel would deliver it after overwriting: attacker-supplied
+    // entries first, the edge-observed client LAST (rightmost).
     const padded = await request(server)
       .get('/__ip-probe')
       .set('X-Forwarded-For', '9.9.9.9, 6.6.6.6, 203.0.113.7')

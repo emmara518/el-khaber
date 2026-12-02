@@ -13,9 +13,9 @@
  * 24 (navigation), 28 (hero/empty states).
  */
 
-import Feather from '@expo/vector-icons/Feather';
 import { color } from '@khabir/ui-tokens';
 
+import Feather from './feather-icon';
 import { iconIsAccessible } from './icon-a11y';
 
 import type { ComponentProps } from 'react';

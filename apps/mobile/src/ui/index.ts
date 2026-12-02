@@ -44,7 +44,7 @@ export {
 } from './registration-assets';
 export { statusBrandAsset } from './status-assets';
 export { type, fontFamily, type TypeRole, type FontFamilyKey } from './typography';
-export { appFonts, useAppFonts } from './fonts';
+export { useAppFonts, useDeferredAppFonts } from './fonts';
 export { SearchField } from './search-field';
 export { FormField } from './form-field';
 export { ActionButton, type ActionButtonVariant } from './action-button';

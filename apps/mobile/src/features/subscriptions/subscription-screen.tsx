@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 
-import { priceLineAr } from './subscription-presentation';
+import { priceLineAr, subscriptionEmptyStateAr } from './subscription-presentation';
 import {
   canCancelRenewal,
   canSelectPlan,
@@ -29,7 +29,7 @@ import {
 } from './use-subscription-view-model';
 
 import { useI18n } from '@/i18n/use-i18n';
-import { AppHeader, Card, Icon, ListError, ListLoading, PageTitle, type } from '@/ui';
+import { AppHeader, Card, Icon, ListEmpty, ListError, ListLoading, PageTitle, type } from '@/ui';
 
 /**
  * Shared role-parameterized subscription screen.
@@ -164,9 +164,14 @@ export default function SubscriptionScreen({ role }: { role: SubscriptionRole })
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>{t('subscription.plans.title')}</Text>
                 {vm.plans.length === 0 ? (
-                  <Card background={color.surface.base} padded>
-                    <Text style={styles.muted}>{t('subscription.noPlans')}</Text>
-                  </Card>
+                  <ListEmpty
+                    icon="award"
+                    iconLabel="الباقات"
+                    title={subscriptionEmptyStateAr('plans').title}
+                    body={subscriptionEmptyStateAr('plans').body}
+                    actionLabel={t('state.retry')}
+                    onAction={vm.reload}
+                  />
                 ) : (
                   vm.plans.map((plan) => (
                     <PlanCard
@@ -185,9 +190,12 @@ export default function SubscriptionScreen({ role }: { role: SubscriptionRole })
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>{t('subscription.requests.title')}</Text>
                 {vm.submissions.length === 0 ? (
-                  <Card background={color.surface.base} padded>
-                    <Text style={styles.muted}>{t('subscription.noRequests')}</Text>
-                  </Card>
+                  <ListEmpty
+                    icon="inbox"
+                    iconLabel="طلبات الدفع"
+                    title={subscriptionEmptyStateAr('requests').title}
+                    body={subscriptionEmptyStateAr('requests').body}
+                  />
                 ) : (
                   vm.submissions.map((submission) => (
                     <Card
@@ -310,6 +318,10 @@ function PaymentDialog({
   const selectedMethodConfig = vm.methods.find((m) => m.method === method) ?? null;
   const submitting = vm.submitStatus === 'submitting';
   const succeeded = vm.submitStatus === 'success';
+  // No enabled payment destination → the submit action is impossible, so it
+  // renders DISABLED (docs/04 §11) next to the honest "no methods" copy.
+  const methodsEmpty = vm.methods.length === 0;
+  const submitBlocked = submitting || methodsEmpty;
 
   return (
     <Modal
@@ -419,13 +431,13 @@ function PaymentDialog({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('subscription.submit.action')}
-                  accessibilityState={{ disabled: submitting, busy: submitting }}
+                  accessibilityState={{ disabled: submitBlocked, busy: submitting }}
                   onPress={onSubmit}
-                  disabled={submitting}
+                  disabled={submitBlocked}
                   style={({ pressed }) => [
                     styles.primary,
-                    submitting && styles.disabled,
-                    pressed && !submitting && styles.pressed,
+                    submitBlocked && styles.disabled,
+                    pressed && !submitBlocked && styles.pressed,
                   ]}
                 >
                   {submitting ? (

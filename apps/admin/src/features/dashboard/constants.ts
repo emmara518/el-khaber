@@ -11,6 +11,7 @@ import {
   IconCreditCard,
   IconDashboard,
   IconGift,
+  IconLayers,
   IconScrollText,
   IconShieldCheck,
   IconStar,
@@ -27,6 +28,7 @@ export const TABS: ReadonlyArray<{ id: Tab; labelAr: string; Icon: typeof IconDa
   { id: 'kyc', labelAr: 'الهوية (KYC)', Icon: IconShieldCheck },
   { id: 'requests', labelAr: 'الطلبات', Icon: IconClipboard },
   { id: 'reviews', labelAr: 'التقييمات', Icon: IconStar },
+  { id: 'plans', labelAr: 'خطط الاشتراك', Icon: IconLayers },
   { id: 'payments', labelAr: 'المدفوعات', Icon: IconCreditCard },
   { id: 'grants', labelAr: 'المنح', Icon: IconGift },
   { id: 'notify', labelAr: 'إشعارات', Icon: IconBell },
@@ -48,6 +50,9 @@ export const TAB_ROLES: Record<Tab, ReadonlyArray<string>> = {
   kyc: ['super_admin', 'operations_admin'],
   requests: ['super_admin', 'operations_admin', 'support_admin'],
   reviews: ['super_admin', 'operations_admin', 'content_admin', 'support_admin'],
+  // docs/09 §19 "Manage plans"/"Change pricing": super + finance only.
+  // The server enforces the same matrix on /admin/plans/*.
+  plans: ['super_admin', 'finance_admin'],
   payments: ['super_admin', 'operations_admin', 'support_admin'],
   grants: ['super_admin'],
   notify: ['super_admin', 'operations_admin', 'support_admin'],
@@ -87,6 +92,7 @@ export const TAB_CONTEXT: Record<Tab, string> = {
   kyc: 'مراجعة مستندات الهوية واعتماد التوثيق أو رفضه بسبب موثق',
   requests: 'تابع سير الطلبات بين العميل والفني، وتدخّل يدويًا عند الحاجة فقط',
   reviews: 'مراجعة تقييمات الخدمة والحفاظ على جودة المحتوى',
+  plans: 'إدارة خطط الاشتراك: الاسم والسعر وحالة التفعيل والمزايا المرتبطة — قرارات تجارية موثقة',
   payments: 'راجع التحويل وإثبات الدفع قبل قبول الاشتراك',
   grants: 'إدارة الاشتراكات والمزايا الممنوحة يدويًا',
   notify: 'تواصل تشغيلي مباشر مع مستخدم محدد',
@@ -94,7 +100,9 @@ export const TAB_CONTEXT: Record<Tab, string> = {
 };
 
 // Action-bearing tabs render three columns; view-only tabs (metrics,
-// grants, notify, audit) render two — no empty header cells (WP-Admin-06).
+// grants, notify, audit, plans) render two — no empty header cells
+// (WP-Admin-06). Plans render a dedicated management panel instead of
+// the generic table; its columns live in plans-panel.tsx.
 export const COLUMNS: Record<Tab, string[]> = {
   metrics: ['المعرف', 'الملخص'],
   users: ['المعرف', 'المستخدم', 'الحالة والإجراءات'],
@@ -103,6 +111,7 @@ export const COLUMNS: Record<Tab, string[]> = {
   kyc: ['المعرف', 'المتقدم', 'الإجراءات'],
   requests: ['المعرف', 'الطلب', 'الإجراءات'],
   reviews: ['المعرف', 'التقييم', 'الإجراءات'],
+  plans: ['المعرف', 'الخطة'],
   payments: ['المعرف', 'الدفع', 'الإجراءات'],
   grants: ['المعرف', 'الملخص'],
   notify: ['المعرف', 'الملخص'],

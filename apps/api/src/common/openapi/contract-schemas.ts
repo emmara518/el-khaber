@@ -735,13 +735,15 @@ export const CONTRACT_SCHEMAS: Record<string, JsonObject> = {
     description:
       'POST /service-requests/:id/review payload. Eligibility is documented: ' +
       'the request owner, after completion, one review per request. Tags must ' +
-      'reference seeded/documented review tags.',
+      'reference seeded/documented review tags. problem_resolved is the ' +
+      'mandatory "Problem solved? Yes/No" step (docs/03 §14).',
     properties: {
       rating: { type: 'integer', minimum: 1, maximum: 5 },
+      problem_resolved: { type: 'boolean' },
       comment: { type: 'string', maxLength: 2000 },
       tag_ids: { type: 'array', items: { type: 'string', format: 'uuid' }, maxItems: 10 },
     },
-    required: ['rating'],
+    required: ['rating', 'problem_resolved'],
     additionalProperties: false,
   },
   ReviewSummaryDto: {
@@ -752,11 +754,12 @@ export const CONTRACT_SCHEMAS: Record<string, JsonObject> = {
     properties: {
       id: { type: 'string', format: 'uuid' },
       rating: { type: 'integer', minimum: 1, maximum: 5 },
+      problemResolved: { type: 'boolean', nullable: true },
       comment: { type: 'string', nullable: true },
       tags: { type: 'array', items: { type: 'string' } },
       createdAt: { type: 'string', format: 'date-time' },
     },
-    required: ['id', 'rating', 'comment', 'tags', 'createdAt'],
+    required: ['id', 'rating', 'problemResolved', 'comment', 'tags', 'createdAt'],
     additionalProperties: false,
   },
   ReviewTagDto: {

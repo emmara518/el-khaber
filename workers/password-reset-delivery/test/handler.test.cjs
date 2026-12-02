@@ -378,3 +378,29 @@ test('Mailjet link origin is fixed and trailing slashes are normalized', async (
   );
   assert.ok(!msg.HTMLPart.includes('vercel.app//reset-password'), 'no double slash');
 });
+
+test('Mailjet accepts legacy deployed sender variable names', async () => {
+  let init = null;
+  globalThis.fetch = async (_u, i) => {
+    init = i;
+    return new Response(JSON.stringify({ Messages: [{ Status: 'success' }] }), {
+      status: 201,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const legacy = {
+    WORKER_AUTH_TOKEN: TOKEN,
+    RESET_WEB_ORIGIN: 'https://el-khabir.vercel.app',
+    EMAIL_PROVIDER: 'mailjet',
+    MAILJET_API_KEY: 'mj-public-key',
+    MAILJET_API_SECRET: 'mj-private-key',
+    MAILJET_SENDER_EMAIL: 'emmara518@gmail.com',
+    MAILJET_SENDER_NAME: 'الخبير',
+  };
+  const res = await worker.fetch(mkreq(emailBody), legacy);
+  assert.equal(res.status, 200);
+  const msg = JSON.parse(init.body).Messages[0];
+  assert.equal(msg.From.Email, 'emmara518@gmail.com');
+  assert.equal(msg.From.Name, 'الخبير');
+  assert.ok(msg.HTMLPart.includes('https://el-khabir.vercel.app/reset-password?token='));
+});

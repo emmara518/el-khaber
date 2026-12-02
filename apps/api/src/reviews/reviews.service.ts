@@ -3,7 +3,9 @@
  *
  * Eligibility (documented): the request's customer owner, after the
  * request reached `completed`, one review per request (unique constraint
- * + pre-check → 409). Rating is 1–5 (zod + DB CHECK). Tags must reference
+ * + pre-check → 409). Rating is 1–5 (zod + DB CHECK). `problem_resolved`
+ * (docs/03 §14 "Problem solved? Yes/No") is a required input and is
+ * exposed read-only in the public DTO. Tags must reference
  * seeded/documented review tags — arbitrary client-created tags are not
  * supported. The technician's ratingAverage/ratingCount are
  * server-authoritative derived metrics recomputed on creation (06 §27).
@@ -34,6 +36,7 @@ const REVIEW_SELECT = {
   id: true,
   rating: true,
   comment: true,
+  problemResolved: true,
   createdAt: true,
   tagAssignments: {
     select: { tag: { select: { labelAr: true } } },
@@ -46,6 +49,7 @@ function toPublicDto(row: ReviewRow): ReviewSummaryDto {
   return {
     id: row.id,
     rating: row.rating,
+    problemResolved: row.problemResolved,
     comment: row.comment,
     tags: row.tagAssignments.map((a) => a.tag.labelAr),
     createdAt: row.createdAt.toISOString(),
@@ -107,6 +111,7 @@ export class ReviewsService {
           customerId,
           technicianId: request.technicianId as string,
           rating: input.rating,
+          problemResolved: input.problem_resolved,
           comment: input.comment ?? null,
         },
         select: { id: true },

@@ -16,6 +16,9 @@ export default function Root({ children }: PropsWithChildren) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        {/* Brand favicon from `public/` (copied verbatim into the export
+            root) — prevents the default /favicon.ico 404 on every load. */}
+        <link rel="icon" type="image/webp" href="/favicon.webp" />
         <ScrollViewStyleReset />
       </head>
       <body>{children}</body>

@@ -16,6 +16,7 @@ export type Locale = 'ar';
 const ARABIC: Record<string, string> = {
   // Tab bar
   'tab.home': 'الرئيسية',
+  'tab.favorites': 'المفضلة',
   'tab.requests': 'طلبات',
   'tab.maintenance': 'صيانة',
   'tab.messages': 'الرسائل',
@@ -489,6 +490,14 @@ const ARABIC: Record<string, string> = {
   'store.empty.title': 'لا توجد منتجات بعد',
   'store.empty.body': 'سيظهر هنا كل منتج يعرضه التجار.',
   'store.error.title': 'تعذر تحميل المتجر',
+  // Favorites (docs/04_UI_UX.md §10 — المفضلة tab)
+  'favorites.title': 'المفضلة',
+  'favorites.subtitle': 'الفنيون والمتاجر الذين تحفظهم للوصول السريع',
+  'favorites.empty.title': 'لا يوجد في المفضلة بعد',
+  'favorites.empty.body': 'احفظ الفني أو المتجر الذي تثق به بضغطة القلب، وسيظهر هنا للوصول السريع.',
+  'favorites.empty.cta': 'تصفح الفنيين',
+  'favorites.error.title': 'تعذر تحميل المفضلة',
+  'favorites.remove': 'إزالة من المفضلة:',
   'store.product.missing': 'المنتج غير متاح',
   'store.product.missingBody': 'قد يكون المنتج غير متوفر حاليًا.',
   'store.product.back': 'العودة إلى المتجر',

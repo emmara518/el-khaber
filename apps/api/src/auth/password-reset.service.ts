@@ -113,9 +113,11 @@ export class PasswordResetService {
         data: { userId: user.id, tokenHash, expiresAt },
       });
 
-      // Background delivery: the HTTP response must not wait for the email
-      // provider. The token never reaches an HTTP response or a log line.
-      void this.delivery
+      // Delivery MUST complete before the response: on Vercel the function
+      // can be frozen/terminated after the response, and a fire-and-forget
+      // provider call is then silently lost. The API still returns the same
+      // enumeration-safe result, and the token never reaches a response or log.
+      await this.delivery
         .sendPasswordReset({
           contact: { email: user.email ?? undefined },
           rawToken,

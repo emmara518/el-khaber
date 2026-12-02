@@ -1,11 +1,17 @@
 /**
  * WP-6B presentation tests: raw backend codes (currency/interval) must never
  * be rendered; approved values map to Arabic, unknown values are omitted.
+ * Empty-state copy must be honest Arabic (docs/04 §23, docs/08 §15).
  */
 
 import { describe, expect, it } from 'vitest';
 
-import { currencyLabelAr, intervalLabelAr, priceLineAr } from './subscription-presentation';
+import {
+  currencyLabelAr,
+  intervalLabelAr,
+  priceLineAr,
+  subscriptionEmptyStateAr,
+} from './subscription-presentation';
 
 describe('subscription presentation (WP-6B)', () => {
   it('maps EGP to Arabic', () => {
@@ -38,5 +44,28 @@ describe('subscription presentation (WP-6B)', () => {
 
   it('groups large prices consistently', () => {
     expect(priceLineAr(1450, 'EGP', 'monthly')).toContain('1,450');
+  });
+});
+
+describe('subscription empty-state copy (WP-6B, docs/04 §23)', () => {
+  it('gives the plans section an honest Arabic empty title with a retry hint', () => {
+    const state = subscriptionEmptyStateAr('plans');
+    expect(state.title).toBe('لا توجد باقات متاحة حاليًا.');
+    expect(state.body).toContain('إعادة المحاولة');
+  });
+
+  it('describes the requests section without inventing history', () => {
+    const state = subscriptionEmptyStateAr('requests');
+    expect(state.title).toBe('لا توجد طلبات دفع سابقة.');
+    expect(state.body.length).toBeGreaterThan(0);
+  });
+
+  it('never promises prices, activation timing, or guaranteed plans', () => {
+    for (const state of [subscriptionEmptyStateAr('plans'), subscriptionEmptyStateAr('requests')]) {
+      expect(`${state.title} ${state.body}`).not.toMatch(/سعر|تفعيل تلقائي|ضمان/);
+      // All copy is Arabic-first.
+      expect(/[\u0600-\u06FF]/.test(state.title)).toBe(true);
+      expect(/[\u0600-\u06FF]/.test(state.body)).toBe(true);
+    }
   });
 });

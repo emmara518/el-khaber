@@ -54,10 +54,10 @@ export interface AppConfig {
   /**
    * Express `trust proxy` hop count (numeric semantics: trust the socket
    * chain only up to `this` many hops, i.e. `i < hops` in proxy-addr).
-   * AUD-007 (S-2): the API must sit behind exactly ONE reverse proxy (the
-   * Render edge) in production, so req.ip becomes the real client address
-   * taken from the X-Forwarded-For entry the proxy itself appended — any
-   * attacker-supplied entries further left in the chain stay untrusted.
+   * AUD-007 (S-2): the API sits behind the Vercel edge, which overwrites
+   * `X-Forwarded-For` with the client address it observed (client-supplied
+   * entries are not forwarded). One trusted hop therefore makes `req.ip`
+   * the real client address, and a forged entry further left can never win.
    * Defaults: production 1 hop, otherwise 0 (no proxy). Set explicitly via
    * TRUST_PROXY_HOPS; a malformed value is fatal (fail-closed).
    */
@@ -145,7 +145,7 @@ export function getConfig(): AppConfig {
     // DATABASE_URL serves runtime traffic. Fail fast here instead of
     // surfacing a cryptic Prisma error later.
     directUrl: requireString('DIRECT_URL'),
-    // AUD-007: 1 hop behind the Render proxy in production, 0 (direct,
+    // AUD-007: 1 hop behind the Vercel edge in production, 0 (direct,
     // e.g. local/supertest) elsewhere. readNumber throws on a malformed
     // value — fail-closed.
     trustProxyHops: readNumber('TRUST_PROXY_HOPS', env === 'production' ? 1 : 0),

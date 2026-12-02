@@ -17,6 +17,8 @@ export interface TechnicianReview {
   readonly rating: number;
   readonly textAr: string;
   readonly dateAr: string;
+  /** "Problem solved? Yes/No" (docs/03 §14); null when the review predates the field. */
+  readonly problemResolved?: boolean | null;
 }
 
 export interface Technician {

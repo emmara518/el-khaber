@@ -13,9 +13,9 @@
  * assets the app actually renders are registered below. Folders are
  * wired selectively — only the marks a screen genuinely uses are
  * imported:
- *   - `action-navigation-icons/` — the 4 destination icons the customer
- *     tab bar uses (home / my-requests / messages / profile). The other
- *     8 stay out of the bundle.
+ *   - `action-navigation-icons/` — the destination icons the customer
+ *     tab bar uses (home / favorites / my-requests / messages / profile).
+ *     The other entries stay out of the bundle.
  *   - `illustration-assets/`     — currently the Home hero illustration.
  *   - `app-icon/app-icon.webp` is intentionally NOT imported — it is an
  *     in-app emblem, not an OS icon.
@@ -35,6 +35,7 @@
  * ──────────────────────────────────────────────────────────────────────
  */
 
+import favoritesIcon from '../assets/brand/action-navigation-icons/favorites.webp';
 import home from '../assets/brand/action-navigation-icons/home.webp';
 import messages from '../assets/brand/action-navigation-icons/messages.webp';
 import myRequests from '../assets/brand/action-navigation-icons/my-requests.webp';
@@ -101,6 +102,7 @@ import type { ImageSourcePropType } from 'react-native';
 export const brandAssets = {
   // action & navigation icons (only the destinations the app actually has)
   home,
+  favorites: favoritesIcon,
   messages,
   'my-requests': myRequests,
   notifications,
@@ -197,7 +199,7 @@ export type BrandAssetCategory =
  * Listing only — it holds no asset modules of its own.
  */
 export const brandAssetsByCategory = {
-  'action-navigation-icons': ['home', 'messages', 'my-requests', 'notifications', 'profile'],
+  'action-navigation-icons': ['home', 'favorites', 'messages', 'my-requests', 'notifications', 'profile'],
   'appliance-categories': [
     'air-conditioner',
     'coffee-machine',

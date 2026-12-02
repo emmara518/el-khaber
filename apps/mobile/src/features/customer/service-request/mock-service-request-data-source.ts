@@ -9,6 +9,8 @@
  * the default success mode). No HTTP, no persistence, no Storage.
  */
 
+import { ServiceRequestSubmissionError } from './service-request-errors';
+
 import type {
   ProblemOption,
   RequestAttachment,
@@ -37,12 +39,7 @@ export interface ServiceRequestSubmission {
   readonly createdAtAr: string;
 }
 
-export class ServiceRequestSubmissionError extends Error {
-  constructor(message = 'فشل إرسال الطلب. تحقق من الاتصال وحاول مجددًا') {
-    super(message);
-    this.name = 'ServiceRequestSubmissionError';
-  }
-}
+export { ServiceRequestSubmissionError };
 
 export interface ServiceRequestDataSource {
   getFormData(input: { role: 'customer' }): Promise<ServiceRequestFormData>;

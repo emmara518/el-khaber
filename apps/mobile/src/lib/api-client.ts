@@ -16,7 +16,7 @@
 
 import { clearStoredSession, loadStoredSession, storeSession } from './secure-store';
 import { clearAccessToken, getAccessToken, setAccessToken } from './token-store';
-import { refreshWebSession } from './web-session-client';
+import { refreshWebSession, hasPersistedWebCsrfToken } from './web-session-client';
 
 import type { ApiError, ApiResponse, ApiSuccess } from '@khabir/shared-types';
 
@@ -261,6 +261,12 @@ export class ApiClient {
   /**
    * Single-flight refresh shared by bootstrap and every concurrent 401.
    *
+   * Web (F-2): the durable session lives in web storage (secure-store's
+   * sessionStorage fallback) and is restored with the body-token flow —
+   * the cross-origin cookie session cannot reach this client (see
+   * auth-store). The cookie flow is attempted ONLY when a persisted csrf
+   * nonce exists, so a logged-out page load performs zero refresh calls.
+   *
    * Outcomes:
    *   - ok: rotated session persisted, access token updated.
    *   - auth: the refresh token is definitively rejected (4xx except 429);
@@ -274,19 +280,35 @@ export class ApiClient {
     }
     this.refreshing = (async (): Promise<RefreshResult> => {
       if (typeof document !== 'undefined' && document !== null) {
-        const result = await refreshWebSession();
-        return {
-          outcome: result.outcome,
-          data:
-            result.data === undefined
-              ? undefined
-              : {
+        const webStored = await loadStoredSession();
+        if (webStored === null) {
+          // No durable session: guard the cookie flow behind a known csrf
+          // nonce (login/register persist one) so logged-out loads stay
+          // silent instead of spamming 403 refresh calls.
+          if (hasPersistedWebCsrfToken()) {
+            const result = await refreshWebSession();
+            if (result.outcome === 'ok' && result.data !== undefined) {
+              return {
+                outcome: 'ok',
+                data: {
                   accessToken: result.data.accessToken,
                   refreshToken: '',
                   expiresIn: result.data.expiresIn,
                   user: result.data.user,
                 },
-        };
+              };
+            }
+            if (result.outcome === 'auth') {
+              clearAccessToken();
+              return { outcome: 'auth' };
+            }
+            return { outcome: 'transient' };
+          }
+          clearAccessToken();
+          return { outcome: 'auth' };
+        }
+        // A stored session exists: fall through to the shared body-token
+        // flow below (cross-origin safe, no cookies involved).
       }
       const stored = await loadStoredSession();
       if (stored === null) {

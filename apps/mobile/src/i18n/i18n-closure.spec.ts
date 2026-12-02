@@ -33,7 +33,10 @@ function collectSourceFiles(dir: string): string[] {
 
 function referencedKeys(source: string): string[] {
   const keys: string[] = [];
-  const re = /t\(\s*'([^']+)'\s*\)/g;
+  // Word boundary avoids matching the tail of calls like
+  // `import('…')` / `statusBrandAsset('pending')` — the technician
+  // closure guard carries the same guard for the same reason.
+  const re = /\bt\(\s*'([^']+)'\s*\)/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(source)) !== null) {
     if (match[1] !== undefined) keys.push(match[1]);

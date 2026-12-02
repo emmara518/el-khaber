@@ -12,14 +12,6 @@
   },
   "rewrites": [
     {
-      "source": "/api/v1/kyc/(.*)",
-      "destination": "/api/v1/__kyc_disabled"
-    },
-    {
-      "source": "/api/v1/admin/kyc/(.*)",
-      "destination": "/api/v1/__kyc_disabled"
-    },
-    {
       "source": "/api/v1/(.*)",
       "destination": "/api/v1/fn?__path=$1"
     }

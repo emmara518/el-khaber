@@ -18,6 +18,7 @@ import { KycDetailPanel } from './components/kyc-detail-panel';
 import { MetricsView } from './components/metrics-view';
 import { NotifyPanel } from './components/notify-panel';
 import { PaymentDetailPanel } from './components/payment-detail-panel';
+import { PlansPanel } from './components/plans-panel';
 import { RowSummary } from './components/row-summary';
 import { UserDetailPanel } from './components/user-detail-panel';
 import { ADMIN_ROLE_AR, COLUMNS, TAB_CONTEXT, TAB_ROLES, TABS } from './constants';
@@ -170,13 +171,15 @@ export function DashboardScreen() {
         kyc: `/admin/kyc/submissions?page=${String(page)}&limit=${String(limit)}`,
         requests: `/admin/service-requests?page=${String(page)}&limit=${String(limit)}`,
         reviews: `/admin/reviews?page=${String(page)}&limit=${String(limit)}`,
+        plans: '',
         payments: `/admin/payments/submissions?page=${String(page)}&limit=${String(limit)}`,
         grants: '',
         notify: '',
         audit: `/admin/audit-logs?page=${String(page)}&limit=${String(limit)}`,
       };
-      // Grants and notifications are form-only tabs (no list endpoint).
-      if (targetTab === 'grants' || targetTab === 'notify') {
+      // Plans/grants/notifications are panel tabs (no generic list endpoint);
+      // the plan catalogue loads inside PlansPanel.
+      if (targetTab === 'grants' || targetTab === 'notify' || targetTab === 'plans') {
         setItems(null);
         setMeta(null);
         setPaymentDetail(null);
@@ -392,7 +395,10 @@ export function DashboardScreen() {
               title: 'المنصة والخدمات',
               ids: ['users', 'technicians', 'merchants', 'kyc', 'requests', 'reviews'] as const,
             },
-            { title: 'المالية والتشغيل', ids: ['payments', 'grants', 'notify', 'audit'] as const },
+            {
+              title: 'المالية والتشغيل',
+              ids: ['plans', 'payments', 'grants', 'notify', 'audit'] as const,
+            },
           ].map((group) => {
             const tabs = visibleTabs.filter((entry) =>
               (group.ids as readonly string[]).includes(entry.id),
@@ -676,6 +682,7 @@ export function DashboardScreen() {
 
           {status === 'loaded' && tab === 'grants' ? <GrantsPanel onAction={runAction} /> : null}
           {status === 'loaded' && tab === 'notify' ? <NotifyPanel onAction={runAction} /> : null}
+          {status === 'loaded' && tab === 'plans' ? <PlansPanel /> : null}
           <footer className="workspace-footer">
             <span>الخبير · مساحة الإدارة</span>
             <span>الخدمة تبدأ بقرار مدروس</span>

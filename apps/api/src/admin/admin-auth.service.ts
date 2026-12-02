@@ -20,7 +20,12 @@ import { JwtService } from '@nestjs/jwt';
 
 import { verifyPassword } from '../auth/password';
 import { generateOpaqueToken, hashToken } from '../auth/token.util';
-import { AuthInvalidException, ForbiddenException, NotFoundException } from '../common/errors';
+import {
+  AuthInvalidException,
+  ForbiddenException,
+  LoginLockedException,
+  NotFoundException,
+} from '../common/errors';
 import { SharedStoreLoginAttemptGuard } from '../common/rate-limit/shared-store-login-attempt.guard';
 import { getConfig } from '../config/app.config';
 import { PrismaService } from '../database/prisma.service';
@@ -76,10 +81,14 @@ export class AdminAuthService {
     const identifier = input.email.toLowerCase();
     const ip = meta.ipAddress ?? 'unknown';
 
-    // Same failed-attempt protection and enumeration-safe rejection as
-    // the user login (Task 10D §6, §10).
+    // Same failed-attempt protection as the user login (Task 10D §6, §10).
+    // F-1 alignment: the lock signal is HONEST here too — 429 RATE_LIMITED
+    // with Retry-After instead of a disguised AUTH_INVALID. Enumeration
+    // safety is unchanged (unknown admin emails lock identically below).
     if (await this.loginAttempts.isLocked(identifier, ip, 'admin')) {
-      throw new AuthInvalidException();
+      throw new LoginLockedException(
+        (await this.loginAttempts.lockedRetryAfterSeconds(identifier, ip, 'admin')) ?? undefined,
+      );
     }
 
     const admin = await this.prisma.adminUser.findUnique({ where: { email: input.email } });
@@ -102,6 +111,32 @@ export class AdminAuthService {
     }
 
     await this.loginAttempts.recordSuccess(identifier, ip, 'admin');
+
+    // TEMPORARY owner-approved MFA bypass, scoped to an explicit allow-list.
+    // MFA enrollment (secret + recovery codes) is left untouched, so clearing
+    // ADMIN_MFA_BYPASS_EMAILS restores the TOTP step without re-enrollment.
+    const bypassEmails = (process.env['ADMIN_MFA_BYPASS_EMAILS'] ?? '')
+      .split(',')
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => value.length > 0);
+    if (
+      admin.mfaEnabledAt !== null &&
+      admin.mfaSecretEncrypted !== null &&
+      bypassEmails.includes(admin.email.toLowerCase())
+    ) {
+      await this.prisma.auditLog.create({
+        data: {
+          entityType: 'admin_user',
+          entityId: admin.id,
+          action: 'admin.login.mfa_bypassed',
+          afterJson: { email: admin.email, reason: 'owner_approved_temporary_bypass' },
+        },
+      });
+      return this.issueSession(
+        { id: admin.id, role: admin.role, status: admin.status as UserStatus },
+        meta,
+      );
+    }
 
     if (admin.mfaEnabledAt === null || admin.mfaSecretEncrypted === null) {
       throw new ForbiddenException('MFA enrollment required');
