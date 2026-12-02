@@ -153,7 +153,7 @@ const routes = [
     '@/features/store/screens', 'StoreProductRouteScreen', 'role="technician"'],
 ];
 
-function renderRoute([rel, name, doc, target, member, props]) {
+function renderRoute([_rel, name, doc, target, member, props]) {
   const loader = member
     ? `lazyScreen(\n  () => import('${target}').then((m) => ({ default: m.${member} })),\n)`
     : `lazyScreen(() => import('${target}'))`;
