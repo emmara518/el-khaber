@@ -14,10 +14,10 @@ overrides:
   'ws@>=8.0.0 <8.23.0': '>=8.23.0'
   'ws@>=7.0.0 <7.5.14': '>=7.5.14'
   'ws@>=6.0.0 <6.2.7': '>=6.2.7'
-  # GHSA-25mm-r35j-6hgm (high): node-tar UnpackSync hang on failing entries —
-  # the bug was INTRODUCED in 7.5.22 (vulnerable: >=7.5.22 <8.0.0), so the
-  # last good 7.x is 7.5.21. Revisit 8.x in a dedicated upgrade.
-  'tar@>=7.5.22 <8.0.0': '7.5.21'
+  # node-tar advisories (GHSA-7c32-79xj-j3jp, GHSA-ph3c-p786-j4rp, …): the
+  # entire 7.x line is affected as of 2026-12-02. Patched: 7.5.24+ / 8.0.2+.
+  # Consolidate on 8.0.2 (Node >=22 — the toolchain runs Node 24).
+  'tar@<8.0.2': '8.0.2'
 
 # Build scripts pnpm is allowed to run on install. Prisma needs its engine
 # download + client generation; argon2 is a native binding; @swc/core is
