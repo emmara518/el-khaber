@@ -32,9 +32,13 @@ import type { TextStyle } from 'react-native';
 
 /** Runtime family keys registered by `useAppFonts()` (see `./fonts`). */
 export const fontFamily = {
-  /** Provisional Aref Graffiti stand-in — display headlines only. */
+  /**
+   * Provisional Aref Graffiti stand-in — display headlines only.
+   * (`displayRegular` was removed 2026-12-02: zero usages, so the
+   * ArefRuqaa-Regular asset is no longer bundled — see
+   * `scripts/convert-fonts.py`.)
+   */
   display: 'ArefRuqaa-Bold',
-  displayRegular: 'ArefRuqaa-Regular',
   regular: 'Alexandria-Regular',
   medium: 'Alexandria-Medium',
   semibold: 'Alexandria-SemiBold',

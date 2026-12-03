@@ -34,16 +34,15 @@ import {
   getApplianceCategories,
 } from '../../../lib/catalog-reference';
 
-import {
-  ServiceRequestSubmissionError,
-  type ServiceRequestDataSource,
-  type ServiceRequestFormData,
-  type ServiceRequestPhotoUploadGrant,
-  type ServiceRequestSubmission,
-} from './mock-service-request-data-source';
 import { preferredAppointmentError } from './preferred-appointment';
+import { ServiceRequestSubmissionError } from './service-request-errors';
 
-
+import type {
+  ServiceRequestDataSource,
+  ServiceRequestFormData,
+  ServiceRequestPhotoUploadGrant,
+  ServiceRequestSubmission,
+} from './mock-service-request-data-source';
 import type {
   ProblemOption,
   RequestAttachment,

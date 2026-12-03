@@ -94,7 +94,7 @@ async function bootstrap(): Promise<void> {
         trustProxyHops: config.trustProxyHops,
         replicas: (process.env['REPLICAS'] ?? '1').trim(),
         message:
-          'trust proxy = numeric hops; req.ip = client IP from the X-Forwarded-For entry appended by the LAST trusted proxy (Render = 1 hop). Update TRUST_PROXY_HOPS if the proxy topology changes.',
+          'trust proxy = numeric hops; req.ip = client IP from the X-Forwarded-For entry appended by the LAST trusted proxy (Vercel = 1 hop; Vercel overwrites client-supplied X-Forwarded-For). Update TRUST_PROXY_HOPS if the proxy topology changes.',
       }),
     );
   }

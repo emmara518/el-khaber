@@ -264,14 +264,20 @@ describe('identity hardening e2e', () => {
         expect(res.body.error.code).toBe('AUTH_INVALID');
       }
 
-      // Locked: correct credentials are rejected with the SAME error —
-      // the lock state must not leak which accounts exist.
+      // Locked: correct credentials are rejected with the honest lockout
+      // signal (F-1): 429 RATE_LIMITED + Retry-After, NOT a disguised
+      // AUTH_INVALID. Enumeration safety is preserved — the generic
+      // Arabic message carries no account hint, and unknown identifiers
+      // lock identically (same signal).
       const locked = await request(app.getHttpServer())
         .post('/api/v1/auth/login')
         .send({ email: 'locked@example.com', password: PASSWORD });
-      expect(locked.status).toBe(401);
-      expect(locked.body.error.code).toBe('AUTH_INVALID');
-      expect(locked.body.error.message).toBe('Invalid credentials');
+      expect(locked.status).toBe(429);
+      expect(locked.body.error.code).toBe('RATE_LIMITED');
+      expect(locked.body.error.message).toBe(
+        'تم إيقاف تسجيل الدخول مؤقتًا بسبب محاولات فاشلة متكررة. حاول بعد دقائق',
+      );
+      expect(Number(locked.headers['retry-after'])).toBeGreaterThan(0);
     });
 
     it('clears the lock and allows login again afterwards (auto-recovery path)', async () => {
@@ -284,7 +290,7 @@ describe('identity hardening e2e', () => {
       const locked = await request(app.getHttpServer())
         .post('/api/v1/auth/login')
         .send({ email: 'recovery@example.com', password: PASSWORD });
-      expect(locked.status).toBe(401);
+      expect(locked.status).toBe(429);
 
       // Simulate lock expiry (temporary lock -> automatic recovery).
       prisma.rateLimitBuckets.length = 0;
@@ -326,7 +332,9 @@ describe('identity hardening e2e', () => {
         .post('/api/v1/auth/login')
         .set('X-Forwarded-For', '203.0.113.62')
         .send({ email: 'fresh-same-ip@example.com', password: PASSWORD });
-      expect(res.status).toBe(401);
+      // The burned per-IP budget locks this host: honest 429 (F-1).
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe('RATE_LIMITED');
     });
   });
 

@@ -7,14 +7,16 @@
  *     (owner + completed + one-per-request) is server-authoritative.
  *
  * Selected tags are submitted as `tag_ids` (canonical UUIDs); the backend
- * validates them against the seeded taxonomy. Duplicate submission
- * (409 CONFLICT) maps to the product-consistent "already reviewed" state.
+ * validates them against the seeded taxonomy. The required
+ * `problem_resolved` answer (docs/03 §14) is always submitted. Duplicate
+ * submission (409 CONFLICT) maps to the product-consistent "already
+ * reviewed" state.
  */
 
 import { getApi } from '../../../lib/api-client';
 import { toUserMessage } from '../../../lib/api-error';
 
-import { RatingSubmitError } from './mock-rating-data-source';
+import { RatingSubmitError } from './rating-errors';
 
 import type { RatingDataSource, RatingInput, ReviewTag } from './rating-types';
 
@@ -35,6 +37,8 @@ export class ApiRatingDataSource implements RatingDataSource {
     try {
       await getApi().request('POST', `/service-requests/${input.requestId}/review`, {
         rating: input.stars,
+        // "Problem solved? Yes/No" (docs/03 §14) — required step.
+        problem_resolved: input.problemResolved,
         // comment stays optional — omitted when empty.
         ...(input.commentAr.trim().length > 0 ? { comment: input.commentAr.trim() } : {}),
         // Canonical tag UUIDs (omitted when none selected).

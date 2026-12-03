@@ -104,8 +104,7 @@ describe('password reset delivery boundary', () => {
     expect(result.issued).toBe(true);
   });
 
-  it('persists the hash BEFORE handing the token to delivery', async () => {
-    const order: string[] = [];
+  it('persists the hash BEFORE handing the token to delivery', async () => {    const order: string[] = [];
     const { prisma } = makePrisma({ id: 'u3', phone: null, email: 'u3@example.com' });
     (prisma.passwordResetToken.create as ReturnType<typeof vi.fn>).mockImplementation(async () => {
       order.push('persist');
@@ -120,6 +119,27 @@ describe('password reset delivery boundary', () => {
     const service = new PasswordResetService(prisma, allowingRateLimit(), delivery);
     await service.requestReset({ email: 'u3@example.com' });
     expect(order).toEqual(['persist', 'deliver']);
+  });
+
+  it('awaits delivery before resolving so a serverless runtime cannot drop it', async () => {
+    const { prisma } = makePrisma({ id: 'u4', phone: null, email: 'u4@example.com' });
+    let release: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const delivery = { sendPasswordReset: vi.fn(() => pending) };
+
+    const service = new PasswordResetService(prisma, allowingRateLimit(), delivery);
+    const request = service.requestReset({ email: 'u4@example.com' });
+    const outcome = await Promise.race([
+      request.then(() => 'resolved' as const),
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 300)),
+    ]);
+
+    expect(outcome).toBe('timeout');
+    expect(delivery.sendPasswordReset).toHaveBeenCalledTimes(1);
+    release?.();
+    await request;
   });
 
   describe('DeferredPasswordResetDelivery', () => {

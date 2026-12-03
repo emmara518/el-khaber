@@ -363,6 +363,15 @@ export class KycAdminService {
     reason?: string,
   ): Promise<AdminKycDecisionResult> {
     const now = new Date();
+    if (decision === 'approved') {
+      // Storage integrity re-hashing performs network I/O per document (R2
+      // fetch + hash) and must NOT run inside the interactive transaction:
+      // it can exceed the transaction timeout and roll the whole decision
+      // back (observed in production). The state claim below re-validates
+      // `status='pending'` atomically, so a concurrent decision that lands
+      // between this check and the claim is still safely rejected.
+      await this.verifyApprovalIntegrity(submissionId);
+    }
     return this.prisma.$transaction(async (tx) => {
       const submission = await tx.kycSubmission.findFirst({
         where: { id: submissionId },
@@ -373,9 +382,6 @@ export class KycAdminService {
       }
       if (submission.status !== 'pending') {
         throw new InvalidStateTransitionException('KYC submission is not pending review');
-      }
-      if (decision === 'approved') {
-        await this.verifyApprovalIntegrity(submissionId);
       }
 
       // Approval is an identity verification decision: it must never land

@@ -49,6 +49,54 @@ function peerLabelForRole(roleSnapshot: string | null): string {
   return 'عميل';
 }
 
+/** Rows resolved for the whole inbox page (batched, in-memory keyed). */
+interface InboxIdentityData {
+  requests: Map<
+    string,
+    {
+      customerId: string;
+      technicianId: string | null;
+      problemTitle: string | null;
+      problemDescription: string | null;
+    }
+  >;
+  products: Map<string, { nameAr: string | null; merchantId: string }>;
+  technicianById: Map<string, { displayName: string | null; avatarUrl: string | null }>;
+  technicianByUserId: Map<string, { displayName: string | null; avatarUrl: string | null }>;
+  customerAvatars: Map<string, string | null>;
+  merchants: Map<string, { businessName: string | null; logoUrl: string | null }>;
+  peerRoles: Map<string, string>;
+  unreadByConversation: Map<string, number>;
+  participantsByConversation: Map<string, Array<{ userId: string; roleSnapshot: string | null }>>;
+  lastMessageByConversation: Map<string, { body: string | null; createdAt: Date }>;
+}
+
+function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const row of rows) {
+    const list = map.get(key(row));
+    if (list === undefined) {
+      map.set(key(row), [row]);
+    } else {
+      list.push(row);
+    }
+  }
+  return map;
+}
+
+/** Newest-first rows → one row per conversation (deterministic id tiebreak). */
+function firstPerConversation(
+  rows: Array<{ conversationId: string; body: string | null; createdAt: Date }>,
+): Map<string, { body: string | null; createdAt: Date }> {
+  const map = new Map<string, { body: string | null; createdAt: Date }>();
+  for (const row of rows) {
+    if (!map.has(row.conversationId)) {
+      map.set(row.conversationId, { body: row.body, createdAt: row.createdAt });
+    }
+  }
+  return map;
+}
+
 @Injectable()
 export class ChatService {
   constructor(private readonly prisma: PrismaService) {}
@@ -251,8 +299,18 @@ export class ChatService {
 
   /**
    * The caller's conversations (any type), newest activity first.
-   * Paginated (docs/07_API.md §19): the inbox list is bounded per page;
-   * per-conversation enrichment stays a bounded fan-out (limit ≤ 100).
+   * Paginated (docs/07_API.md §19): the inbox list is bounded per page.
+   *
+   * Latency chain (perf-remediation): the previous per-conversation
+   * fan-out (participants + last message + unread count + a sequential
+   * 1–3 query identity chain, for EVERY row) is replaced by two fixed
+   * concurrent waves of `in`-filtered batch reads + `groupBy` aggregates.
+   * The cost is INDEPENDENT of the page size instead of ~5 queries × page
+   * size against a cross-region database. In-memory assembly replicates
+   * the previous per-row resolution exactly (same fallback labels, same
+   * role branching, same context titles); the only refinement is a
+   * deterministic `id DESC` tiebreak for same-timestamp last messages
+   * (the previous per-row read left the tie to storage order).
    */
   async listConversations(
     user: RequestUserRef,
@@ -277,142 +335,214 @@ export class ChatService {
         select: { id: true, serviceRequestId: true, productId: true, updatedAt: true },
       }),
     ]);
-    const items = await Promise.all(conversations.map((c) => this.summaryFor(user, c)));
+    if (conversations.length === 0) {
+      return { items: [], meta: buildPageMeta(query.page, query.limit, total) };
+    }
+    const pageIds = conversations.map((c) => c.id);
+    const requestIds = conversations
+      .map((c) => c.serviceRequestId)
+      .filter((id): id is string => id !== null);
+    const productIds = conversations
+      .map((c) => c.productId)
+      .filter((id): id is string => id !== null);
+
+    // Wave 1 — everything derivable from the page ids alone.
+    const [participantRows, requestRows, productRows, unreadRows, lastStampRows] =
+      await Promise.all([
+        this.prisma.conversationParticipant.findMany({
+          where: { conversationId: { in: pageIds } },
+          select: { conversationId: true, userId: true, roleSnapshot: true },
+        }),
+        requestIds.length > 0
+          ? this.prisma.serviceRequest.findMany({
+              where: { id: { in: requestIds } },
+              select: {
+                id: true,
+                customerId: true,
+                technicianId: true,
+                problemTitle: true,
+                problemDescription: true,
+              },
+            })
+          : Promise.resolve([]),
+        productIds.length > 0
+          ? this.prisma.product.findMany({
+              where: { id: { in: productIds } },
+              select: { id: true, nameAr: true, merchantId: true },
+            })
+          : Promise.resolve([]),
+        this.prisma.message.groupBy({
+          by: ['conversationId'],
+          where: {
+            conversationId: { in: pageIds },
+            readAt: null,
+            senderUserId: { not: user.id },
+          },
+          _count: { _all: true },
+        }),
+        this.prisma.message.groupBy({
+          by: ['conversationId'],
+          where: { conversationId: { in: pageIds } },
+          _max: { createdAt: true },
+        }),
+      ]);
+
+    // Wave 2 — reads keyed by wave-1 results. Peer roles (merchant view of
+    // product threads) arrive here; both candidate identity profiles for a
+    // peer are fetched speculatively so the wave stays single-roundtrip.
+    const peerUserIds = [
+      ...new Set(
+        participantRows
+          .map((p) => p.userId)
+          .filter((id) => id !== user.id),
+      ),
+    ];
+    const technicianProfileIds = [
+      ...new Set(
+        requestRows
+          .map((r) => r.technicianId)
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    const customerUserIds = [
+      ...new Set([
+        ...requestRows.map((r) => r.customerId),
+        ...peerUserIds,
+      ]),
+    ];
+    const merchantIds = [...new Set(productRows.map((p) => p.merchantId))];
+    const lastMessagePairs = lastStampRows
+      .map((row) => ({ conversationId: row.conversationId, createdAt: row._max.createdAt }))
+      .filter((p): p is { conversationId: string; createdAt: Date } => p.createdAt !== null);
+
+    const [peerUserRows, techByIdRows, techByUserRows, customerRows, merchantRows, lastMessageRows] =
+      await Promise.all([
+        peerUserIds.length > 0
+          ? this.prisma.user.findMany({ where: { id: { in: peerUserIds } }, select: { id: true, role: true } })
+          : Promise.resolve([]),
+        technicianProfileIds.length > 0
+          ? this.prisma.technicianProfile.findMany({
+              where: { id: { in: technicianProfileIds } },
+              select: { id: true, userId: true, displayName: true, avatarUrl: true },
+            })
+          : Promise.resolve([]),
+        peerUserIds.length > 0
+          ? this.prisma.technicianProfile.findMany({
+              where: { userId: { in: peerUserIds } },
+              select: { id: true, userId: true, displayName: true, avatarUrl: true },
+            })
+          : Promise.resolve([]),
+        customerUserIds.length > 0
+          ? this.prisma.customerProfile.findMany({
+              where: { userId: { in: customerUserIds } },
+              select: { userId: true, avatarUrl: true },
+            })
+          : Promise.resolve([]),
+        merchantIds.length > 0
+          ? this.prisma.merchantProfile.findMany({
+              where: { id: { in: merchantIds } },
+              select: { id: true, businessName: true, logoUrl: true },
+            })
+          : Promise.resolve([]),
+        lastMessagePairs.length > 0
+          ? this.prisma.message.findMany({
+              where: { OR: lastMessagePairs },
+              select: { conversationId: true, body: true, createdAt: true, id: true },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            })
+          : Promise.resolve([]),
+      ]);
+
+    const data: InboxIdentityData = {
+      requests: new Map(requestRows.map((r) => [r.id, r])),
+      products: new Map(productRows.map((p) => [p.id, p])),
+      technicianById: new Map(techByIdRows.map((t) => [t.id, t])),
+      technicianByUserId: new Map(techByUserRows.map((t) => [t.userId, t])),
+      customerAvatars: new Map(customerRows.map((c) => [c.userId, c.avatarUrl])),
+      merchants: new Map(merchantRows.map((m) => [m.id, m])),
+      peerRoles: new Map(peerUserRows.map((u) => [u.id, u.role])),
+      unreadByConversation: new Map(
+        unreadRows.map((row) => [row.conversationId, Number(row._count._all)]),
+      ),
+      participantsByConversation: groupBy(participantRows, (p) => p.conversationId),
+      lastMessageByConversation: firstPerConversation(lastMessageRows),
+    };
+
+    const items = conversations.map((conversation) => {
+      const participants = data.participantsByConversation.get(conversation.id) ?? [];
+      const peer = participants.find((p) => p.userId !== user.id) ?? null;
+      const peerIdentity = this.peerIdentityFrom(user, conversation, peer?.userId ?? null, data);
+      const lastMessage = data.lastMessageByConversation.get(conversation.id) ?? null;
+      return {
+        id: conversation.id,
+        peerNameAr: peerIdentity.nameAr,
+        peerAvatarUrl: peerIdentity.avatarUrl,
+        lastMessageAr: lastMessage?.body ?? null,
+        lastMessageAt: lastMessage ? lastMessage.createdAt.toISOString() : null,
+        unreadCount: data.unreadByConversation.get(conversation.id) ?? 0,
+        productId: conversation.productId,
+        serviceRequestId: conversation.serviceRequestId,
+        contextTitleAr: peerIdentity.contextTitleAr,
+        updatedAt: conversation.updatedAt.toISOString(),
+      };
+    });
     return { items, meta: buildPageMeta(query.page, query.limit, total) };
   }
 
-  private async summaryFor(
-    user: RequestUserRef,
-    conversation: {
-      id: string;
-      serviceRequestId: string | null;
-      productId: string | null;
-      updatedAt: Date;
-    },
-  ): Promise<ConversationSummaryDto> {
-    const [participants, lastMessage, unreadCount] = await Promise.all([
-      this.prisma.conversationParticipant.findMany({
-        where: { conversationId: conversation.id },
-        select: { userId: true, roleSnapshot: true },
-      }),
-      this.prisma.message.findFirst({
-        where: { conversationId: conversation.id },
-        orderBy: [{ createdAt: 'desc' }],
-        select: { body: true, createdAt: true },
-      }),
-      this.prisma.message.count({
-        where: { conversationId: conversation.id, readAt: null, senderUserId: { not: user.id } },
-      }),
-    ]);
-
-    const peer = participants.find((p) => p.userId !== user.id) ?? null;
-    const peerIdentity = await this.resolvePeerIdentity(user, conversation, peer?.userId ?? null);
-
-    return {
-      id: conversation.id,
-      peerNameAr: peerIdentity.nameAr,
-      peerAvatarUrl: peerIdentity.avatarUrl,
-      lastMessageAr: lastMessage?.body ?? null,
-      lastMessageAt: lastMessage ? lastMessage.createdAt.toISOString() : null,
-      unreadCount,
-      productId: conversation.productId,
-      serviceRequestId: conversation.serviceRequestId,
-      contextTitleAr: peerIdentity.contextTitleAr,
-      updatedAt: conversation.updatedAt.toISOString(),
-    };
-  }
-
   /**
-   * Real other-party identity for the inbox (WP-Inbox).
-   *
-   * Rules (no invented names, privacy-preserving):
-   * - service-request thread viewed by the customer → the technician's
-   *   real displayName (+ avatar); fallback 'فني'.
-   * - service-request thread viewed by the technician → generic 'عميل'
-   *   (no customer name exists) + the customer's avatar when set.
-   * - product thread viewed by the initiator (customer/technician) →
-   *   the merchant's businessName (+ logo).
-   * - product thread viewed by the merchant → the initiator: technician
-   *   displayName (+ avatar), or generic 'عميل' (+ avatar) for customers.
-   * - contextTitleAr: the order title/description or the product name —
-   *   the row subtitle, read from the server (never fabricated).
+   * Pure in-memory replica of the previous per-conversation identity
+   * resolution (resolvePeerIdentity): same branches, same Arabic fallback
+   * labels, same context-title precedence (problemTitle →
+   * problemDescription → product name → none).
    */
-  private async resolvePeerIdentity(
+  private peerIdentityFrom(
     user: RequestUserRef,
     conversation: { serviceRequestId: string | null; productId: string | null },
     peerUserId: string | null,
-  ): Promise<{ nameAr: string; avatarUrl: string | null; contextTitleAr: string | null }> {
+    data: InboxIdentityData,
+  ): { nameAr: string; avatarUrl: string | null; contextTitleAr: string | null } {
     if (conversation.serviceRequestId !== null) {
-      const request = await this.prisma.serviceRequest.findFirst({
-        where: { id: conversation.serviceRequestId },
-        select: {
-          customerId: true,
-          technicianId: true,
-          problemTitle: true,
-          problemDescription: true,
-        },
-      });
+      const request = data.requests.get(conversation.serviceRequestId);
       const contextTitleAr = request?.problemTitle ?? request?.problemDescription ?? null;
       if (user.role === 'customer') {
-        if (request?.technicianId !== null && request?.technicianId !== undefined) {
-          const tech = await this.prisma.technicianProfile.findFirst({
-            where: { id: request.technicianId },
-            select: { displayName: true, avatarUrl: true },
-          });
-          return {
-            nameAr: tech?.displayName ?? 'فني',
-            avatarUrl: tech?.avatarUrl ?? null,
-            contextTitleAr,
-          };
-        }
-        return { nameAr: 'فني', avatarUrl: null, contextTitleAr };
+        const tech =
+          request?.technicianId !== null && request?.technicianId !== undefined
+            ? data.technicianById.get(request.technicianId)
+            : undefined;
+        return {
+          nameAr: tech?.displayName ?? 'فني',
+          avatarUrl: tech?.avatarUrl ?? null,
+          contextTitleAr,
+        };
       }
       if (user.role === 'technician') {
-        const customer = await this.prisma.customerProfile.findFirst({
-          where: { userId: request?.customerId ?? '' },
-          select: { avatarUrl: true },
-        });
-        return { nameAr: 'عميل', avatarUrl: customer?.avatarUrl ?? null, contextTitleAr };
+        const avatarUrl =
+          request !== undefined ? (data.customerAvatars.get(request.customerId) ?? null) : null;
+        return { nameAr: 'عميل', avatarUrl, contextTitleAr };
       }
       return { nameAr: peerLabelForRole(null), avatarUrl: null, contextTitleAr };
     }
 
     if (conversation.productId !== null) {
-      const product = await this.prisma.product.findFirst({
-        where: { id: conversation.productId },
-        select: { nameAr: true, merchantId: true },
-      });
+      const product = data.products.get(conversation.productId);
       const contextTitleAr = product?.nameAr ?? null;
       if (user.role === 'merchant') {
         if (peerUserId === null) {
           return { nameAr: 'عميل', avatarUrl: null, contextTitleAr };
         }
-        const peerUser = await this.prisma.user.findUnique({
-          where: { id: peerUserId },
-          select: { role: true },
-        });
-        if (peerUser?.role === 'technician') {
-          const tech = await this.prisma.technicianProfile.findFirst({
-            where: { userId: peerUserId },
-            select: { displayName: true, avatarUrl: true },
-          });
+        if (data.peerRoles.get(peerUserId) === 'technician') {
+          const tech = data.technicianByUserId.get(peerUserId);
           return {
             nameAr: tech?.displayName ?? 'فني',
             avatarUrl: tech?.avatarUrl ?? null,
             contextTitleAr,
           };
         }
-        const customer = await this.prisma.customerProfile.findFirst({
-          where: { userId: peerUserId },
-          select: { avatarUrl: true },
-        });
-        return { nameAr: 'عميل', avatarUrl: customer?.avatarUrl ?? null, contextTitleAr };
+        const avatarUrl = data.customerAvatars.get(peerUserId) ?? null;
+        return { nameAr: 'عميل', avatarUrl, contextTitleAr };
       }
-      if (product !== null) {
-        const merchant = await this.prisma.merchantProfile.findFirst({
-          where: { id: product.merchantId },
-          select: { businessName: true, logoUrl: true },
-        });
+      if (product !== undefined) {
+        const merchant = data.merchants.get(product.merchantId);
         return {
           nameAr: merchant?.businessName ?? 'التاجر',
           avatarUrl: merchant?.logoUrl ?? null,

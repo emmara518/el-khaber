@@ -408,9 +408,15 @@ export const sendMessageSchema = z.object({
 });
 export type SendMessageInput = z.infer<typeof sendMessageSchema>;
 
-/** POST /service-requests/:id/review — rating 1..5, optional comment + seeded tags. */
+/**
+ * POST /service-requests/:id/review — rating 1..5, the documented
+ * "Problem solved? Yes/No" step (docs/03 §14, docs/02 §3.11 — a flow
+ * step, unlike the explicitly OPTIONAL tags/comment), optional comment
+ * + seeded tags.
+ */
 export const createReviewSchema = z.object({
   rating: z.number().int().min(1).max(5),
+  problem_resolved: z.boolean(),
   comment: z.string().trim().max(2000).optional(),
   tag_ids: z.array(uuidParam).max(10).optional(),
 });

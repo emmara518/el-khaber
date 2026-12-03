@@ -1,9 +1,11 @@
 /**
- * Customer rating form (Batch E).
+ * Customer rating form (Batch E + resolution feedback).
  *
  * "قيّم تجربتك": 1–5 stars (required, filled vs. outline + text
- * label — never color alone), optional tags, optional comment.
- * Submitting/success lock the form against duplicates; error offers
+ * label — never color alone), the required "هل تم حل المشكلة؟"
+ * yes/no answer (docs/03 §14 — after the comment step, before
+ * submit), optional tags, optional comment. Submit stays disabled
+ * until the required steps are answered; submission errors offer
  * retry with input preserved.
  */
 
@@ -49,6 +51,8 @@ export function RatingForm({
   }
 
   const submitting = vm.submitStatus === 'submitting';
+  // Required steps (docs/03 §14): stars + the yes/no answer.
+  const disabledSubmit = submitting || !vm.canSubmit;
 
   return (
     <View style={styles.root}>
@@ -120,6 +124,36 @@ export function RatingForm({
         editable={!submitting}
       />
 
+      {/* Required step (docs/03 §14): "Problem solved? Yes/No" — radio
+          semantics, selected state is announced (never colour-only). */}
+      <View accessibilityRole="radiogroup" accessibilityLabel="هل تم حل المشكلة؟" style={styles.yesNo}>
+        {([true, false] as const).map((resolved) => {
+          const selected = vm.problemResolved === resolved;
+          const label = resolved ? 'نعم، تم حل المشكلة' : 'لا، لم يتم حل المشكلة';
+          return (
+            <Pressable
+              key={resolved ? 'yes' : 'no'}
+              accessibilityRole="radio"
+              accessibilityLabel={`${label}${selected ? '، محدد حاليًا' : ''}`}
+              accessibilityState={{ selected, checked: selected }}
+              aria-checked={selected}
+              onPress={() => vm.setProblemResolved(resolved)}
+              disabled={submitting}
+              style={({ pressed }) => [
+                styles.yesNoOption,
+                selected && styles.yesNoSelected,
+                pressed && !submitting && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.yesNoText, selected && styles.yesNoTextSelected]}>
+                {resolved ? 'نعم' : 'لا'}
+              </Text>
+              {selected ? <Icon name="check" size={16} color={color.brand.navy} accessibilityLabel="محدد" /> : null}
+            </Pressable>
+          );
+        })}
+      </View>
+
       {vm.submitStatus === 'error' ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {vm.submitError}
@@ -128,10 +162,10 @@ export function RatingForm({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="إرسال التقييم"
-        accessibilityState={{ disabled: submitting, busy: submitting }}
+        accessibilityState={{ disabled: disabledSubmit, busy: submitting }}
         onPress={vm.submit}
-        disabled={submitting}
-        style={({ pressed }) => [styles.submit, submitting && styles.disabled, pressed && !submitting && styles.pressed]}
+        disabled={disabledSubmit}
+        style={({ pressed }) => [styles.submit, disabledSubmit && styles.disabled, pressed && !disabledSubmit && styles.pressed]}
       >
         {submitting ? (
           <ActivityIndicator color={color.surface.base} />
@@ -214,6 +248,33 @@ const styles = StyleSheet.create({
   multiline: {
     minHeight: 96,
     textAlignVertical: 'top',
+  },
+  yesNo: {
+    flexDirection: 'row',
+    gap: spacing[2],
+  },
+  yesNoOption: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing[1],
+    backgroundColor: color.surface.base,
+    borderWidth: 1,
+    borderColor: color.border.default,
+    borderRadius: radius.md,
+    minHeight: 48,
+  },
+  yesNoSelected: {
+    borderWidth: 2,
+    borderColor: color.brand.navy,
+  },
+  yesNoText: {
+    ...type.bodyMedium,
+    color: color.text.secondary,
+  },
+  yesNoTextSelected: {
+    color: color.text.primary,
   },
   submit: {
     backgroundColor: color.brand.navy,

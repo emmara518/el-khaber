@@ -136,9 +136,12 @@ describe('rate limiting layers (S2)', () => {
       expect(res.status).toBe(401);
     }
 
-    // Same IP is now locked (pair + IP budget).
+    // Same IP is now locked (pair + IP budget): the honest 429 lockout
+    // signal (F-1) — no longer a disguised 401 "Invalid credentials".
     const fromA = await login(email, '203.0.113.10');
-    expect(fromA.status).toBe(401);
+    expect(fromA.status).toBe(429);
+    expect(fromA.body.error.code).toBe('RATE_LIMITED');
+    expect(Number(fromA.headers['retry-after'])).toBeGreaterThan(0);
 
     // A different source IP is still allowed (user budget is 5 < 20).
     const fromB = await login(email, '203.0.113.11');
@@ -156,7 +159,8 @@ describe('rate limiting layers (S2)', () => {
     }
 
     const other = await login(second, '203.0.113.20');
-    expect(other.status).toBe(401);
+    expect(other.status).toBe(429);
+    expect(other.body.error.code).toBe('RATE_LIMITED');
   });
 
   it('20 failures across 20 IPs lock the account globally (bounded, not permanent)', async () => {
@@ -170,7 +174,8 @@ describe('rate limiting layers (S2)', () => {
     }
 
     const next = await login(email, '198.51.100.99');
-    expect(next.status).toBe(401);
+    expect(next.status).toBe(429);
+    expect(next.body.error.code).toBe('RATE_LIMITED');
   });
 
   it('only the rightmost X-Forwarded-For entry is trusted (no left-padding bypass)', async () => {
@@ -183,6 +188,7 @@ describe('rate limiting layers (S2)', () => {
 
     // Different forged left-hand value, same trusted rightmost address.
     const spoofed = await login(email, '8.8.8.8, 192.0.2.10');
-    expect(spoofed.status).toBe(401);
+    expect(spoofed.status).toBe(429);
+    expect(spoofed.body.error.code).toBe('RATE_LIMITED');
   });
 });

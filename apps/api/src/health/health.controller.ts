@@ -7,10 +7,9 @@ import { PrismaService } from '../database/prisma.service';
 import {
   assessRequiredSchema,
   assessRuntimeRole,
-  REQUIRED_SCHEMA_SQL,
-  RUNTIME_ROLE_SQL,
-  type RequiredSchemaState,
-  type RuntimeRoleState,
+  READINESS_SQL,
+  resolveReadinessStates,
+  type ReadinessSqlRow,
 } from './readiness';
 
 interface LivenessResponse {
@@ -77,31 +76,26 @@ export class HealthService {
 
   async readiness(): Promise<ReadinessResponse> {
     try {
-      const [pendingRows, userRows, roleRows, schemaRows] = await Promise.all([
-        this.prisma.$queryRaw<Array<{ pending: number }>>`
-          SELECT count(*)::int AS pending
-          FROM "_prisma_migrations"
-          WHERE finished_at IS NULL AND rolled_back_at IS NULL
-        `,
-        this.prisma.$queryRaw<Array<{ count: number }>>`
-          SELECT count(*)::int AS count FROM "users"
-        `,
-        this.prisma.$queryRawUnsafe<RuntimeRoleState[]>(RUNTIME_ROLE_SQL),
-        this.prisma.$queryRawUnsafe<RequiredSchemaState[]>(REQUIRED_SCHEMA_SQL),
-      ]);
-      const pending = Number(pendingRows[0]?.pending ?? 0);
+      // ONE statement, every check, every call (see READINESS_SQL in
+      // ./readiness). Nothing is cached: a database that becomes
+      // unavailable, loses a required table, or carries an unfinished
+      // migration fails this call immediately — 'ready' can never go stale.
+      // The users count is the live readability proof for a critical
+      // migrated table (the role assessment rejects the zero-row RLS trap);
+      // its numeric value itself is not part of the contract.
+      const rows = await this.prisma.$queryRawUnsafe<ReadinessSqlRow[]>(READINESS_SQL);
+      const { pending, roleState, schemaState } = resolveReadinessStates(rows[0]);
+      void rows[0]?.usersCount;
       if (pending !== 0) {
         throw new Error(`database has ${String(pending)} unfinished migration(s)`);
       }
-      // The users query proves the runtime role can read a critical migrated
-      // table, not merely open a TCP connection. The role assessment prevents
-      // a zero-row RLS trap from being reported as ready.
-      void userRows;
-      const roleProblem = assessRuntimeRole(roleRows[0]);
+      // The role assessment prevents a zero-row RLS trap from being
+      // reported as ready.
+      const roleProblem = assessRuntimeRole(roleState);
       if (roleProblem !== null) {
         throw new Error(roleProblem);
       }
-      const schemaProblem = assessRequiredSchema(schemaRows[0]);
+      const schemaProblem = assessRequiredSchema(schemaState);
       if (schemaProblem !== null) {
         throw new Error(schemaProblem);
       }

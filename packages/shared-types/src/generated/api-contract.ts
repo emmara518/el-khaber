@@ -321,10 +321,11 @@ export interface CreatePaymentSubmissionDto {
 }
 
 /**
- * POST /service-requests/:id/review payload. Eligibility is documented: the request owner, after completion, one review per request. Tags must reference seeded/documented review tags.
+ * POST /service-requests/:id/review payload. Eligibility is documented: the request owner, after completion, one review per request. Tags must reference seeded/documented review tags. problem_resolved is the mandatory "Problem solved? Yes/No" step (docs/03 §14).
  */
 export interface CreateReviewDto {
   comment?: string;
+  problem_resolved: boolean;
   rating: number;
   tag_ids?: Array<string>;
 }
@@ -728,6 +729,7 @@ export interface ReviewSummaryDto {
   comment: string | null;
   createdAt: string;
   id: string;
+  problemResolved: boolean | null;
   rating: number;
   tags: Array<string>;
 }

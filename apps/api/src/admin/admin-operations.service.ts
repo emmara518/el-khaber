@@ -45,6 +45,46 @@ const REQUEST_OVERWRITABLE: ReadonlySet<string> = new Set([
   'cancelled',
 ]);
 
+/**
+ * Single-roundtrip metrics statement (same pattern as /ready). The ten
+ * dashboard counts used to run as ten parallel Prisma counts — ten pool
+ * connections per /admin/metrics call against a cross-region database.
+ * Composed as scalar subqueries they still run server-side together
+ * (same freshness, no caching) while collapsing the cost to one
+ * roundtrip and one connection. Values are cast ::int so the raw row
+ * carries plain numbers, matching the previous count() results.
+ */
+const METRICS_SQL = `
+  SELECT
+    (SELECT count(*)::int FROM "users")                                        AS "usersCount",
+    (SELECT count(*)::int FROM "technician_profiles")                          AS "techniciansCount",
+    (SELECT count(*)::int FROM "merchant_profiles")                            AS "merchantsCount",
+    (SELECT count(*)::int FROM "service_requests" WHERE "status" = 'pending')  AS "pendingServiceRequests",
+    (SELECT count(*)::int FROM "service_requests"
+       WHERE "status" IN ('accepted', 'on_the_way', 'in_progress'))            AS "activeServiceRequests",
+    (SELECT count(*)::int FROM "service_requests" WHERE "status" = 'completed')  AS "completedServiceRequests",
+    (SELECT count(*)::int FROM "service_requests" WHERE "status" = 'cancelled')  AS "cancelledServiceRequests",
+    (SELECT count(*)::int FROM "subscriptions" WHERE "status" = 'active')      AS "activeSubscriptions",
+    (SELECT count(*)::int FROM "technician_profiles"
+       WHERE "verification_status" = 'verified')                               AS "verifiedTechnicians",
+    (SELECT count(*)::int FROM "merchant_profiles"
+       WHERE "verification_status" = 'verified')                               AS "verifiedMerchants"
+`;
+
+/** Shape of the single merged metrics row. */
+interface MetricsRow {
+  usersCount: number;
+  techniciansCount: number;
+  merchantsCount: number;
+  pendingServiceRequests: number;
+  activeServiceRequests: number;
+  completedServiceRequests: number;
+  cancelledServiceRequests: number;
+  activeSubscriptions: number;
+  verifiedTechnicians: number;
+  verifiedMerchants: number;
+}
+
 @Injectable()
 export class AdminOperationsService {
   constructor(
@@ -752,43 +792,24 @@ export class AdminOperationsService {
   // --- Dashboard metrics (docs/09 §4) --------------------------------------
 
   async metrics(): Promise<Record<string, unknown>> {
-    const [
-      usersCount,
-      techniciansCount,
-      merchantsCount,
-      pendingServiceRequests,
-      activeServiceRequests,
-      completedServiceRequests,
-      cancelledServiceRequests,
-      activeSubscriptions,
-      technicianProfilesCount,
-      merchantProfilesCount,
-    ] = await Promise.all([
-      this.prisma.user.count(),
-      this.prisma.technicianProfile.count(),
-      this.prisma.merchantProfile.count(),
-      this.prisma.serviceRequest.count({ where: { status: 'pending' } }),
-      this.prisma.serviceRequest.count({
-        where: { status: { in: ['accepted', 'on_the_way', 'in_progress'] } },
-      }),
-      this.prisma.serviceRequest.count({ where: { status: 'completed' } }),
-      this.prisma.serviceRequest.count({ where: { status: 'cancelled' } }),
-      this.prisma.subscription.count({ where: { status: 'active' } }),
-      this.prisma.technicianProfile.count({ where: { verificationStatus: 'verified' } }),
-      this.prisma.merchantProfile.count({ where: { verificationStatus: 'verified' } }),
-    ]);
+    const rows = await this.prisma.$queryRawUnsafe<MetricsRow[]>(METRICS_SQL);
+    const row = rows[0];
+    if (row === undefined) {
+      // Fail closed like /ready: a degraded statement must not report zeros.
+      throw new Error('metrics statement returned no row');
+    }
     return {
-      usersCount,
-      techniciansCount,
-      merchantsCount,
+      usersCount: row.usersCount,
+      techniciansCount: row.techniciansCount,
+      merchantsCount: row.merchantsCount,
       serviceRequests: {
-        pending: pendingServiceRequests,
-        active: activeServiceRequests,
-        completed: completedServiceRequests,
-        cancelled: cancelledServiceRequests,
+        pending: row.pendingServiceRequests,
+        active: row.activeServiceRequests,
+        completed: row.completedServiceRequests,
+        cancelled: row.cancelledServiceRequests,
       },
-      activeSubscriptions,
-      verified: { technicians: technicianProfilesCount, merchants: merchantProfilesCount },
+      activeSubscriptions: row.activeSubscriptions,
+      verified: { technicians: row.verifiedTechnicians, merchants: row.verifiedMerchants },
     };
   }
 }

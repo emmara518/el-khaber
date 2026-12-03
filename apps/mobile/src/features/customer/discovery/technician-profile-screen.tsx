@@ -19,6 +19,7 @@ import { useSafeBack } from '../components/use-safe-back';
 
 import { ApiTechnicianDataSource } from './api-technician-data-source';
 import { VerificationBadge } from './components/verification-badge';
+import { FavoriteTechnicianToggle } from './favorite-technician-toggle';
 import { buildServiceRequestHandoff, type Technician } from './technician-types';
 
 import type { ApplianceSlug } from '../home/data/customer-home-types';
@@ -156,6 +157,11 @@ function ProfileBody({
             <VerificationBadge verified={technician.verified} />
             <RatingStars rating={technician.rating} reviewCount={technician.reviewCount} onDark />
           </View>
+          {/* المفضلة (docs/04_UI_UX.md §10): save this technician for
+              quick access; optimistic with honest rollback. */}
+          <View style={styles.identityAction}>
+            <FavoriteTechnicianToggle technicianId={technician.id} />
+          </View>
         </View>
       </SceneHero>
       <View style={styles.editorial}>
@@ -195,6 +201,12 @@ function ProfileBody({
                   </View>
                   <RatingStars rating={review.rating} reviewCount={0} size="sm" showCount={false} />
                   <Text style={styles.body}>{review.textAr}</Text>
+                  {review.problemResolved === true ? (
+                    <View style={styles.resolvedRow} accessibilityLabel="تم حل المشكلة">
+                      <Icon name="check" size={14} color={color.success.ink} accessibilityLabel="" />
+                      <Text style={styles.resolvedText}>تم حل المشكلة</Text>
+                    </View>
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -232,7 +244,8 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, backgroundColor: color.surface.subtle, paddingBottom: spacing[8] },
   editorial: { paddingHorizontal: spacing[5], paddingTop: spacing[4] },
   identity: { flexDirection: 'row', alignItems: 'center', gap: spacing[3], marginTop: spacing[2] },
-  identityCopy: { gap: spacing[2] },
+  identityCopy: { gap: spacing[2], flex: 1, minWidth: 0 },
+  identityAction: { alignSelf: 'flex-start' },
   body: { ...type.body, color: color.text.primary, textAlign: 'right', writingDirection: 'rtl' },
   services: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2] },
   serviceTag: {
@@ -271,6 +284,8 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     writingDirection: 'rtl',
   },
+  resolvedRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[1] },
+  resolvedText: { ...type.caption, color: color.success.ink },
   areaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing[2] },
   ctaFooter: { gap: spacing[3], marginTop: spacing[5] },
 });

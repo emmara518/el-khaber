@@ -88,6 +88,7 @@ export class AuthController {
   @ApiEnvelopeOk('AuthSessionDto', 200, 'Session issued.')
   @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
   @ApiEnvelopeError(401, 'Invalid credentials (canonical error envelope).')
+  @ApiEnvelopeError(429, 'Login locked after repeated failures (Retry-After header; canonical envelope).')
   login(
     @Body() body: LoginInput,
     @Req() req: Request,

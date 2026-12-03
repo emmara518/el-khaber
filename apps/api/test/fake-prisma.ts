@@ -337,6 +337,13 @@ interface SubscriptionRow {
   updatedAt: Date;
 }
 
+/** plan_entitlements join (admin plan-management). */
+interface PlanEntitlementRow {
+  planId: string;
+  entitlementId: string;
+  limitValue: number | null;
+}
+
 interface PaymentSubmissionRow {
   id: string;
   userId: string;
@@ -512,6 +519,7 @@ class FakePrismaClient {
   products: ProductRow[] = [];
   subscriptionPlans: SubscriptionPlanRow[] = [];
   subscriptions: SubscriptionRow[] = [];
+  planEntitlementRows: PlanEntitlementRow[] = [];
   entitlements: EntitlementRow[] = [];
   entitlementGrantRows: EntitlementGrantRow[] = [];
   paymentMethodConfigs: PaymentMethodConfigRow[] = [];
@@ -586,6 +594,32 @@ class FakePrismaClient {
   }
 
   $queryRawUnsafe<T = unknown>(sql: string, ..._values: unknown[]): Promise<T[]> {
+    // Single-roundtrip merged readiness statement (READINESS_SQL). It embeds
+    // the pending-migrations check, the users readability proof, the runtime
+    // role query, and the required-schema query in ONE statement, so this
+    // branch must be matched BEFORE the historical per-statement branches
+    // (the SQL contains 'rejectedEnum', 'pg_class' AND '_prisma_migrations').
+    if (sql.includes('WITH "pending_migrations"')) {
+      return Promise.resolve([
+        {
+          pending: 0,
+          usersCount: 1,
+          currentUser: 'khabir_test',
+          usersOwner: 'khabir_test',
+          usersRls: true,
+          usersForceRls: false,
+          bypassRls: false,
+          isSuperuser: true,
+          canSelect: true,
+          schemaUsers: true,
+          schemaServiceRequests: true,
+          schemaKycSubmissions: true,
+          schemaKycDocuments: true,
+          schemaSignupVerificationTokens: true,
+          schemaRejectedEnum: true,
+        },
+      ] as unknown as T[]);
+    }
     if (sql.includes('rejectedEnum')) {
       return Promise.resolve([
         {
@@ -595,6 +629,35 @@ class FakePrismaClient {
           kycDocuments: true,
           signupVerificationTokens: true,
           rejectedEnum: true,
+        },
+      ] as unknown as T[]);
+    }
+    // Single-roundtrip admin metrics statement (METRICS_SQL): the ten
+    // dashboard counts composed as scalar subqueries. Mirror the previous
+    // parallel count() results over the fake's in-memory rows.
+    if (sql.includes('verifiedTechnicians')) {
+      return Promise.resolve([
+        {
+          usersCount: this.users.length,
+          techniciansCount: this.technicianProfiles.length,
+          merchantsCount: this.merchantProfiles.length,
+          pendingServiceRequests: this.serviceRequests.filter((r) => r.status === 'pending').length,
+          activeServiceRequests: this.serviceRequests.filter(
+            (r) => r.status === 'accepted' || r.status === 'on_the_way' || r.status === 'in_progress',
+          ).length,
+          completedServiceRequests: this.serviceRequests.filter(
+            (r) => r.status === 'completed',
+          ).length,
+          cancelledServiceRequests: this.serviceRequests.filter(
+            (r) => r.status === 'cancelled',
+          ).length,
+          activeSubscriptions: this.subscriptions.filter((s) => s.status === 'active').length,
+          verifiedTechnicians: this.technicianProfiles.filter(
+            (t) => t.verificationStatus === 'verified',
+          ).length,
+          verifiedMerchants: this.merchantProfiles.filter(
+            (m) => m.verificationStatus === 'verified',
+          ).length,
         },
       ] as unknown as T[]);
     }
@@ -696,15 +759,44 @@ class FakePrismaClient {
     },
     findUnique: async (args: {
       where: { id?: string; phone?: string; email?: string };
+      select?: Record<string, unknown>;
     }): Promise<UserRow | null> => {
-      return (
-        this.users.find(
-          (u) =>
-            (args.where.id !== undefined && u.id === args.where.id) ||
-            (args.where.phone !== undefined && u.phone === args.where.phone) ||
-            (args.where.email !== undefined && u.email === args.where.email),
-        ) ?? null
+      const found = this.users.find(
+        (u) =>
+          (args.where.id !== undefined && u.id === args.where.id) ||
+          (args.where.phone !== undefined && u.phone === args.where.phone) ||
+          (args.where.email !== undefined && u.email === args.where.email),
       );
+      // Prisma returns null (never undefined) when no row matches.
+      if (found === undefined) {
+        return null;
+      }
+      // GET /me projection (AUTH_USER_PROFILE_SELECT): the three 1:1 role
+      // profiles ride along with the row so the role-appropriate avatar is
+      // resolved without a second query. Callers without a select (update
+      // flows) receive the unchanged full row.
+      if (
+        args.select === undefined ||
+        (args.select['customerProfile'] === undefined &&
+          args.select['technicianProfile'] === undefined &&
+          args.select['merchantProfile'] === undefined)
+      ) {
+        return found;
+      }
+      const row: Record<string, unknown> = { ...found } as unknown as Record<string, unknown>;
+      if (args.select['customerProfile'] !== undefined) {
+        const profile = this.customerProfiles.find((c) => c.userId === found.id);
+        row['customerProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+      }
+      if (args.select['technicianProfile'] !== undefined) {
+        const profile = this.technicianProfiles.find((t) => t.userId === found.id);
+        row['technicianProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+      }
+      if (args.select['merchantProfile'] !== undefined) {
+        const profile = this.merchantProfiles.find((m) => m.userId === found.id);
+        row['merchantProfile'] = profile === undefined ? null : { logoUrl: profile.logoUrl };
+      }
+      return row as unknown as UserRow;
     },
     findUniqueOrThrow: async (args: { where: { id: string } }): Promise<UserRow> => {
       const u = this.users.find((x) => x.id === args.where.id);
@@ -712,6 +804,15 @@ class FakePrismaClient {
         throw new Error('User not found');
       }
       return u;
+    },
+    findMany: async (args: {
+      where: { id?: { in: string[] } };
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      const rows = this.users.filter(
+        (u) => args.where.id === undefined || args.where.id.in.includes(u.id),
+      );
+      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
     },
     create: async (args: {
       data: Omit<UserRow, 'id' | 'createdAt' | 'updatedAt'> & { id?: string };
@@ -734,13 +835,43 @@ class FakePrismaClient {
       this.users.push(row);
       return row;
     },
-    update: async (args: { where: { id: string }; data: Partial<UserRow> }): Promise<UserRow> => {
+    update: async (args: {
+      where: { id: string };
+      data: Partial<UserRow>;
+      select?: Record<string, unknown>;
+    }): Promise<UserRow> => {
       const idx = this.users.findIndex((u) => u.id === args.where.id);
       if (idx < 0) {
         throw new Error('User not found');
       }
       this.users[idx] = { ...this.users[idx], ...args.data, updatedAt: new Date() };
-      return this.users[idx];
+      // Session-issuance projection (SESSION_USER_SELECT): the three 1:1
+      // role profiles ride along with the updated row so the login path
+      // resolves the avatar without a second query (mirrors findUnique).
+      const select = args.select as Record<string, unknown> | undefined;
+      if (
+        select === undefined ||
+        (select['customerProfile'] === undefined &&
+          select['technicianProfile'] === undefined &&
+          select['merchantProfile'] === undefined)
+      ) {
+        return this.users[idx];
+      }
+      const found = this.users[idx];
+      const row: Record<string, unknown> = { ...found } as unknown as Record<string, unknown>;
+      if (select['customerProfile'] !== undefined) {
+        const profile = this.customerProfiles.find((c) => c.userId === found.id);
+        row['customerProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+      }
+      if (select['technicianProfile'] !== undefined) {
+        const profile = this.technicianProfiles.find((t) => t.userId === found.id);
+        row['technicianProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+      }
+      if (select['merchantProfile'] !== undefined) {
+        const profile = this.merchantProfiles.find((m) => m.userId === found.id);
+        row['merchantProfile'] = profile === undefined ? null : { logoUrl: profile.logoUrl };
+      }
+      return row as unknown as UserRow;
     },
     updateMany: async (args: {
       where: { id?: string; email?: string };
@@ -823,16 +954,43 @@ class FakePrismaClient {
     findUnique: async (args: {
       where: { tokenHash: string };
       include?: { user: boolean };
-    }): Promise<(RefreshRow & { user?: UserRow }) | null> => {
+      select?: { user?: { select: Record<string, unknown> } };
+    }): Promise<(RefreshRow & { user?: unknown }) | null> => {
       const r = this.refreshTokens.find((x) => x.tokenHash === args.where.tokenHash);
       if (!r) {
         return null;
       }
-      if (args.include?.user) {
-        const u = this.users.find((x) => x.id === r.userId);
-        if (!u) {
-          return null;
+      const u = this.users.find((x) => x.id === r.userId);
+      if (!u) {
+        return null;
+      }
+      // Session-issuance projection (SESSION_USER_SELECT): the 1:1 role
+      // profiles ride along with the user row (mirrors findUnique/update).
+      if (args.select?.user !== undefined) {
+        const profileSelect = args.select.user.select;
+        const row: Record<string, unknown> = { ...u } as unknown as Record<string, unknown>;
+        if (profileSelect['customerProfile'] !== undefined) {
+          const profile = this.customerProfiles.find((c) => c.userId === u.id);
+          row['customerProfile'] = profile === undefined ? null : { avatarUrl: profile.avatarUrl };
         }
+        if (profileSelect['technicianProfile'] !== undefined) {
+          const profile = this.technicianProfiles.find((t) => t.userId === u.id);
+          row['technicianProfile'] =
+            profile === undefined ? null : { avatarUrl: profile.avatarUrl };
+        }
+        if (profileSelect['merchantProfile'] !== undefined) {
+          const profile = this.merchantProfiles.find((m) => m.userId === u.id);
+          row['merchantProfile'] = profile === undefined ? null : { logoUrl: profile.logoUrl };
+        }
+        return {
+          id: r.id,
+          familyId: r.familyId,
+          expiresAt: r.expiresAt,
+          revokedAt: r.revokedAt,
+          user: row,
+        };
+      }
+      if (args.include?.user) {
         return { ...r, user: u };
       }
       return r;
@@ -1540,6 +1698,15 @@ class FakePrismaClient {
     findFirst: async (args: { where: { userId: string } }): Promise<CustomerProfileRow | null> => {
       return this.customerProfiles.find((c) => c.userId === args.where.userId) ?? null;
     },
+    findMany: async (args: {
+      where: { userId?: { in: string[] } };
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      const rows = this.customerProfiles.filter(
+        (c) => args.where.userId === undefined || args.where.userId.in.includes(c.userId),
+      );
+      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
+    },
     upsert: async (args: {
       where: { userId: string };
       create: { userId: string; avatarUrl: string | null };
@@ -1605,8 +1772,15 @@ class FakePrismaClient {
         updatedAt: now,
       } as ServiceRequestRow;
       this.serviceRequests.push(row);
+      // Detail selects include the location relation; the create path now
+      // selects the full detail projection (perf-remediation: the former
+      // post-create re-read), so the relation rides along like the read
+      // paths below.
       return applySelect(
-        row as unknown as Record<string, unknown>,
+        {
+          ...row,
+          location: this.locations.find((l) => l.id === row.locationId),
+        } as unknown as Record<string, unknown>,
         args.select,
       ) as unknown as ServiceRequestRow;
     },
@@ -1781,6 +1955,15 @@ class FakePrismaClient {
         ) ?? null
       );
     },
+    findMany: async (args: {
+      where: { id?: { in: string[] } };
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      const rows = this.merchantProfiles.filter(
+        (m) => args.where.id === undefined || args.where.id.in.includes(m.id),
+      );
+      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
+    },
     count: async (args?: {
       where?: { verificationStatus?: VerificationStatusValue };
     }): Promise<number> =>
@@ -1861,7 +2044,7 @@ class FakePrismaClient {
           (args.where.status === undefined || p.status === args.where.status),
       ).length,
     findMany: async (args: {
-      where: { merchantId?: string; status?: ProductStatusValue };
+      where: { id?: { in: string[] }; merchantId?: string; status?: ProductStatusValue };
       orderBy?: Array<Record<string, string>>;
       skip?: number;
       take?: number;
@@ -1869,6 +2052,7 @@ class FakePrismaClient {
     }): Promise<Array<Record<string, unknown>>> => {
       let rows = this.products.filter(
         (p) =>
+          (args.where.id === undefined || args.where.id.in.includes(p.id)) &&
           (args.where.merchantId === undefined || p.merchantId === args.where.merchantId) &&
           (args.where.status === undefined || p.status === args.where.status),
       );
@@ -2029,14 +2213,16 @@ class FakePrismaClient {
         : applySelect(row as unknown as Record<string, unknown>, args.select);
     },
     findMany: async (args: {
-      where: { userId?: string; conversationId?: string };
+      where: { userId?: string; conversationId?: string | { in: string[] } };
       select?: Record<string, unknown>;
     }): Promise<Array<Record<string, unknown>>> => {
       const rows = this.conversationParticipants.filter(
         (p) =>
           (args.where.userId === undefined || p.userId === args.where.userId) &&
           (args.where.conversationId === undefined ||
-            p.conversationId === args.where.conversationId),
+            (typeof args.where.conversationId === 'string'
+              ? p.conversationId === args.where.conversationId
+              : args.where.conversationId.in.includes(p.conversationId))),
       );
       return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
     },
@@ -2052,14 +2238,77 @@ class FakePrismaClient {
           (args.where.readAt === undefined || m.readAt === null) &&
           (args.where.senderUserId === undefined || m.senderUserId !== args.where.senderUserId.not),
       ).length,
+    groupBy: async (args: {
+      by: string[];
+      where?: { conversationId?: string | { in: string[] }; readAt?: null; senderUserId?: { not: string } };
+      _count?: { _all: boolean };
+      _max?: { createdAt: boolean };
+    }): Promise<
+      Array<{
+        conversationId: string;
+        _count?: { _all: number };
+        _max?: { createdAt: Date | null };
+      }>
+    > => {
+      const rows = this.messageRows.filter(
+        (m) =>
+          (args.where?.conversationId === undefined ||
+            (typeof args.where.conversationId === 'string'
+              ? m.conversationId === args.where.conversationId
+              : args.where.conversationId.in.includes(m.conversationId))) &&
+          (args.where?.readAt === undefined || m.readAt === null) &&
+          (args.where?.senderUserId === undefined ||
+            m.senderUserId !== args.where.senderUserId.not),
+      );
+      const grouped = new Map<string, MessageRow[]>();
+      for (const row of rows) {
+        const list = grouped.get(row.conversationId);
+        if (list === undefined) {
+          grouped.set(row.conversationId, [row]);
+        } else {
+          list.push(row);
+        }
+      }
+      return [...grouped.entries()].map(([conversationId, list]) => ({
+        conversationId,
+        ...(args._count !== undefined ? { _count: { _all: list.length } } : {}),
+        ...(args._max !== undefined
+          ? {
+              _max: {
+                createdAt: list.reduce<Date | null>(
+                  (max, m) => (max === null || m.createdAt > max ? m.createdAt : max),
+                  null,
+                ),
+              },
+            }
+          : {}),
+      }));
+    },
     findMany: async (args: {
-      where: { conversationId: string };
+      where: {
+        conversationId?: string | { in: string[] };
+        OR?: Array<{ conversationId: string; createdAt: Date }>;
+      };
       orderBy?: Array<Record<string, string>>;
       skip?: number;
       take?: number;
       select?: Record<string, unknown>;
     }): Promise<Array<Record<string, unknown>>> => {
-      let rows = this.messageRows.filter((m) => m.conversationId === args.where.conversationId);
+      const conversationMatch = (conversationId: string): boolean =>
+        args.where.conversationId === undefined ||
+        (typeof args.where.conversationId === 'string'
+          ? conversationId === args.where.conversationId
+          : args.where.conversationId.in.includes(conversationId));
+      const orMatch = (m: MessageRow): boolean =>
+        args.where.OR === undefined ||
+        args.where.OR.some(
+          (pair) =>
+            pair.conversationId === m.conversationId &&
+            pair.createdAt.getTime() === m.createdAt.getTime(),
+        );
+      let rows = this.messageRows.filter(
+        (m) => conversationMatch(m.conversationId) && orMatch(m),
+      );
       rows = [...rows].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1),
       );
@@ -2155,7 +2404,7 @@ class FakePrismaClient {
         (r) => args.where.technicianId === undefined || r.technicianId === args.where.technicianId,
       ).length,
     create: async (args: {
-      data: Omit<ReviewRow, 'id' | 'createdAt' | 'updatedAt' | 'problemResolved'>;
+      data: Omit<ReviewRow, 'id' | 'createdAt' | 'updatedAt'>;
     }): Promise<{ id: string }> => {
       const now = new Date();
       const row: ReviewRow = {
@@ -2338,14 +2587,14 @@ class FakePrismaClient {
   };
 
   subscriptionPlan = {
-    count: async (args: { where: { role?: string; isActive?: boolean } }): Promise<number> =>
+    count: async (args?: { where?: { role?: string; isActive?: boolean } }): Promise<number> =>
       this.subscriptionPlans.filter(
         (p) =>
-          (args.where.role === undefined || p.role === args.where.role) &&
-          (args.where.isActive === undefined || p.isActive === args.where.isActive),
+          (args?.where?.role === undefined || p.role === args.where.role) &&
+          (args?.where?.isActive === undefined || p.isActive === args.where.isActive),
       ).length,
     findMany: async (args: {
-      where: { role?: string; isActive?: boolean };
+      where?: { role?: string; isActive?: boolean };
       orderBy?: Array<Record<string, string>>;
       skip?: number;
       take?: number;
@@ -2353,17 +2602,124 @@ class FakePrismaClient {
     }): Promise<Array<Record<string, unknown>>> => {
       let rows = this.subscriptionPlans.filter(
         (p) =>
-          (args.where.role === undefined || p.role === args.where.role) &&
-          (args.where.isActive === undefined || p.isActive === args.where.isActive),
+          (args.where?.role === undefined || p.role === args.where.role) &&
+          (args.where?.isActive === undefined || p.isActive === args.where.isActive),
       );
       rows = [...rows].sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
       rows = rows.slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? rows.length));
-      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
+      return rows.map((r) => this.applyPlanSelect(r, args.select));
     },
     findFirst: async (args: {
       where: { id?: string };
+      select?: Record<string, unknown>;
     }): Promise<Record<string, unknown> | null> => {
-      return this.subscriptionPlans.find((p) => p.id === args.where.id) ?? null;
+      const row = this.subscriptionPlans.find((p) => p.id === args.where.id) ?? null;
+      return row === null ? null : this.applyPlanSelect(row, args.select);
+    },
+    update: async (args: {
+      where: { id: string };
+      data: Partial<SubscriptionPlanRow>;
+      select?: Record<string, unknown>;
+    }): Promise<Record<string, unknown>> => {
+      const idx = this.subscriptionPlans.findIndex((p) => p.id === args.where.id);
+      if (idx === -1) {
+        // Prisma would throw P2025; the caller guards with findFirst first.
+        throw new Error('P2025: record to update not found');
+      }
+      this.subscriptionPlans[idx] = {
+        ...this.subscriptionPlans[idx],
+        ...args.data,
+      };
+      return this.applyPlanSelect(this.subscriptionPlans[idx], args.select);
+    },
+  };
+
+  /** Attaches the plan_entitlements relation when the select asks for it. */
+  private applyPlanSelect(
+    row: SubscriptionPlanRow,
+    select: Record<string, unknown> | undefined,
+  ): Record<string, unknown> {
+    const picked = applySelect(row as unknown as Record<string, unknown>, select);
+    if (select !== undefined && select['entitlements'] !== undefined) {
+      picked['entitlements'] = this.planEntitlementRows
+        .filter((l) => l.planId === row.id)
+        .map((l) => {
+          const ent = this.entitlements.find((e) => e.id === l.entitlementId);
+          return {
+            limitValue: l.limitValue,
+            entitlement: ent ?? { id: l.entitlementId, code: '', nameAr: '', featureGroup: '' },
+          };
+        });
+    }
+    return picked;
+  }
+
+  /** plan_entitlements join (admin plan-management endpoints). */
+  planEntitlement = {
+    findFirst: async (args: {
+      where: { planId?: string; entitlementId?: string };
+      select?: Record<string, unknown>;
+    }): Promise<Record<string, unknown> | null> => {
+      const link = this.planEntitlementRows.find(
+        (l) =>
+          (args.where.planId === undefined || l.planId === args.where.planId) &&
+          (args.where.entitlementId === undefined ||
+            l.entitlementId === args.where.entitlementId),
+      );
+      if (link === undefined) {
+        return null;
+      }
+      const ent = this.entitlements.find((e) => e.id === link.entitlementId);
+      return applySelect(
+        {
+          ...link,
+          entitlement: ent ?? { id: link.entitlementId, code: '', nameAr: '', featureGroup: '' },
+        } as unknown as Record<string, unknown>,
+        args.select,
+      );
+    },
+    findMany: async (args: {
+      where?: { planId?: string };
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      const rows = this.planEntitlementRows
+        .filter((l) => args.where?.planId === undefined || l.planId === args.where.planId)
+        .map((l) => {
+          const ent = this.entitlements.find((e) => e.id === l.entitlementId);
+          return {
+            limitValue: l.limitValue,
+            entitlement:
+              ent ??
+              { id: l.entitlementId, code: '', nameAr: '', featureGroup: '', isActive: false },
+          };
+        });
+      return rows.map((r) => applySelect(r as unknown as Record<string, unknown>, args.select));
+    },
+    create: async (args: {
+      data: { planId: string; entitlementId: string; limitValue?: number | null };
+      select?: Record<string, unknown>;
+    }): Promise<{ limitValue: number | null }> => {
+      const row: PlanEntitlementRow = {
+        planId: args.data.planId,
+        entitlementId: args.data.entitlementId,
+        limitValue: args.data.limitValue ?? null,
+      };
+      this.planEntitlementRows.push(row);
+      return { limitValue: row.limitValue };
+    },
+    deleteMany: async (args: {
+      where: { planId?: string; entitlementId?: string };
+    }): Promise<{ count: number }> => {
+      const before = this.planEntitlementRows.length;
+      this.planEntitlementRows = this.planEntitlementRows.filter(
+        (l) =>
+          !(
+            (args.where.planId === undefined || l.planId === args.where.planId) &&
+            (args.where.entitlementId === undefined ||
+              l.entitlementId === args.where.entitlementId)
+          ),
+      );
+      return { count: before - this.planEntitlementRows.length };
     },
   };
 
@@ -2450,6 +2806,27 @@ class FakePrismaClient {
       args?.where?.status === undefined
         ? this.subscriptions.length
         : this.subscriptions.filter((s) => s.status === args.where?.status).length,
+    findMany: async (args: {
+      where?: { status?: string };
+      orderBy?: Array<Record<string, string>>;
+      skip?: number;
+      take?: number;
+      select?: Record<string, unknown>;
+    }): Promise<Array<Record<string, unknown>>> => {
+      let rows = this.subscriptions.filter(
+        (s) => args.where?.status === undefined || s.status === args.where.status,
+      );
+      rows = [...rows].sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1),
+      );
+      rows = rows.slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? rows.length));
+      return rows.map((r) => {
+        const user = this.users.find((u) => u.id === r.userId) ?? null;
+        const plan = this.subscriptionPlans.find((p) => p.id === r.planId) ?? null;
+        const withRelations = { ...r, user, plan };
+        return applySelect(withRelations as unknown as Record<string, unknown>, args.select);
+      });
+    },
   };
 
   private matchSubscriptions(where: {
@@ -2739,9 +3116,20 @@ class FakePrismaClient {
   };
 
   private serviceRequestMatches(row: ServiceRequestRow, where: ServiceRequestWhere): boolean {
-    if (where.id !== undefined && row.id !== where.id) return false;
+    if (!matchesUuidFilter(row.id, where.id)) return false;
     if (where.customerId !== undefined && row.customerId !== where.customerId) return false;
     if (where.technicianId !== undefined && row.technicianId !== where.technicianId) return false;
+    // Relation filter (perf-remediation read scoping): `technician: { userId }`
+    // is equivalent to the previous `technicianId: <profile resolved by
+    // user_id>` scope — technician_profiles.user_id is UNIQUE and
+    // service_requests.technician_id references that profile id. An account
+    // without a technician profile matches nothing.
+    if (where.technician !== undefined) {
+      const profile = this.technicianProfiles.find(
+        (t) => t.userId === where.technician?.userId,
+      );
+      if (profile === undefined || row.technicianId !== profile.id) return false;
+    }
     if (where.status !== undefined) {
       if (typeof where.status === 'string') {
         if (row.status !== where.status) return false;
@@ -2817,8 +3205,8 @@ class FakePrismaClient {
 
   private matchTechnicians(where: TechnicianWhere): TechnicianProfileRow[] {
     return this.technicianProfiles.filter((t) => {
-      if (where.id !== undefined && t.id !== where.id) return false;
-      if (where.userId !== undefined && t.userId !== where.userId) return false;
+      if (!matchesUuidFilter(t.id, where.id)) return false;
+      if (!matchesUuidFilter(t.userId, where.userId)) return false;
       if (
         where.verificationStatus !== undefined &&
         t.verificationStatus !== where.verificationStatus
@@ -2902,6 +3290,21 @@ interface FaultWhere {
   OR?: Array<Record<string, { contains?: string; mode?: string }>>;
 }
 
+/**
+ * Where-shape accepted by the fake `serviceRequest` reader methods.
+ * Mirrors the production query surface: scalar scopes, the `{ not }`
+ * status negation, the `technician: { userId }` relation filter
+ * (perf-remediation single-roundtrip technician scoping), and OR branches.
+ */
+type ServiceRequestWhere = {
+  id?: string | { in: string[] };
+  customerId?: string;
+  technicianId?: string;
+  status?: ServiceRequestStatusValue | { not?: ServiceRequestStatusValue };
+  technician?: { userId: string };
+  OR?: Array<ServiceRequestWhere>;
+};
+
 interface ServiceWhere {
   isActive?: boolean;
   applianceCategoryId?: string;
@@ -2909,14 +3312,27 @@ interface ServiceWhere {
 }
 
 interface TechnicianWhere {
-  id?: string;
-  userId?: string;
+  id?: string | { in: string[] };
+  userId?: string | { in: string[] };
   verificationStatus?: VerificationStatusValue;
   availabilityStatus?: AvailabilityStatusValue;
   ratingAverage?: { gte?: number };
   OR?: Array<Record<string, { contains?: string; mode?: string }>>;
   serviceAreas?: { some?: { labelAr?: { contains?: string; mode?: string } } };
   services?: { some: { AND: Array<Record<string, unknown>> } };
+}
+
+/**
+ * A scalar or `{ in: [...] }` filter on a uuid column (inbox batching:
+ * `in`-filtered identity reads must behave like the real query builder).
+ */
+function matchesUuidFilter(
+  value: string,
+  filter: string | { in: string[] } | undefined,
+): boolean {
+  if (filter === undefined) return true;
+  if (typeof filter === 'string') return value === filter;
+  return filter.in.includes(value);
 }
 
 interface ServiceShape {

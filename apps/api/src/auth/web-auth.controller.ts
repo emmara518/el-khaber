@@ -8,6 +8,7 @@ import { Body, Controller, HttpCode, Post, Req, Res, UsePipes } from '@nestjs/co
 import { ApiTags } from '@nestjs/swagger';
 
 import { AuthThrottle, Public } from '../common/decorators';
+import { ApiEnvelopeError } from '../common/openapi/decorators';
 import { AuthRequiredException } from '../common/errors';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 
@@ -34,6 +35,7 @@ export class WebAuthController {
   @HttpCode(201)
   @AuthThrottle()
   @UsePipes(new ZodValidationPipe(loginSchema))
+  @ApiEnvelopeError(429, 'Login locked after repeated failures (Retry-After header; canonical envelope).')
   webLogin(
     @Body() body: LoginInput,
     @Req() req: Request,

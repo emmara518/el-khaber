@@ -56,7 +56,7 @@ export function useOrderViewModel(
         setState({
           status: 'error',
           data: null,
-          error: toUserError(err, 'ØªØ¹Ø°Ù‘Ø± ØªØ­Ù…ÙŠÙ„ ØªÙØ§ØµÙŠÙ„ Ø§Ù„Ø·Ù„Ø¨. Ø­Ø§ÙˆÙ„ Ù…Ø±Ø© Ø£Ø®Ø±Ù‰.'),
+          error: toUserError(err, 'تعذّر تحميل تفاصيل الطلب. حاول مرة أخرى.'),
         });
       });
     return () => {

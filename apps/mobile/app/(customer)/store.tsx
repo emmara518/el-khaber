@@ -1,16 +1,17 @@
-import { useRouter } from 'expo-router';
+import { lazyScreen } from '@/ui/lazy-screen';
 
-import { StoreListScreen } from '../../src/features/store/store-list-screen';
+const Screen = lazyScreen(
+  () => import('@/features/store/screens').then((m) => ({ default: m.StoreListRouteScreen })),
+);
 
-/** Route entry: Customer Store (public product catalog). */
+/**
+ * Route entry: Customer Store (public product catalog).
+ *
+ * The screen implementation lives behind a lazy route chunk
+ * (perf-remediation sprint 2026-12-02): this route file stays in the
+ * entry bundle for the router table + static HTML shell, while the
+ * feature module is fetched on first navigation to this route.
+ */
 export default function CustomerStoreRoute() {
-  const router = useRouter();
-  return (
-    <StoreListScreen
-      role="customer"
-      onPressNotifications={() => router.push('/(customer)/notifications')}
-      onPressAvatar={() => router.push('/(customer)/profile')}
-      onOpenProduct={(id) => router.push({ pathname: '/(customer)/store/[id]', params: { id } })}
-    />
-  );
+  return <Screen role="customer" />;
 }

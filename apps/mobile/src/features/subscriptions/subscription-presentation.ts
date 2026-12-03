@@ -50,3 +50,26 @@ export function priceLineAr(price: number, currency: string, interval: string): 
   if (intervalAr !== null) parts.push(intervalAr);
   return parts.join(' · ');
 }
+
+/**
+ * Honest empty-state copy for the subscription surface sections
+ * (docs/04 §23: empty = clear explanation + useful CTA).
+ *
+ * Commercial safety (docs/08 §15): the empty-plans copy NEVER promises
+ * prices, activation timing, or plan availability — it only explains what
+ * the section shows and that plans appear once the admin enables them.
+ */
+export function subscriptionEmptyStateAr(
+  section: 'plans' | 'requests',
+): { readonly title: string; readonly body: string } {
+  if (section === 'plans') {
+    return {
+      title: 'لا توجد باقات متاحة حاليًا.',
+      body: 'سنعرض الباقات هنا بمجرد إتاحتها من الإدارة. يمكنك أيضًا إعادة المحاولة.',
+    };
+  }
+  return {
+    title: 'لا توجد طلبات دفع سابقة.',
+    body: 'ستظهر طلبات الدفع هنا بعد إرسال أول طلب اشتراك.',
+  };
+}

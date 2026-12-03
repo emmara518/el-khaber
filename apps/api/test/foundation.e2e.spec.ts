@@ -361,8 +361,14 @@ describe('api foundation e2e', () => {
     });
 
     it('GET /ready returns 503 when database is unavailable', async () => {
+      // Readiness executes its merged single-roundtrip statement via
+      // $queryRawUnsafe (READINESS_SQL); patch THAT method (and $queryRaw
+      // defensively) to simulate the unreachable database.
       const originalQueryRaw = prisma.$queryRaw;
-      prisma.$queryRaw = () => Promise.reject(new Error('connection refused'));
+      const originalQueryRawUnsafe = prisma.$queryRawUnsafe;
+      const refuse = () => Promise.reject(new Error('connection refused'));
+      prisma.$queryRaw = refuse as never;
+      prisma.$queryRawUnsafe = refuse as never;
       try {
         const res = await request(app.getHttpServer()).get('/api/v1/ready').expect(503);
         expect(res.body.error.code).toBe('SERVICE_UNAVAILABLE');
@@ -370,6 +376,7 @@ describe('api foundation e2e', () => {
         expect(res.body.error.requestId).toMatch(/^[0-9a-f-]{36}$/u);
       } finally {
         prisma.$queryRaw = originalQueryRaw;
+        prisma.$queryRawUnsafe = originalQueryRawUnsafe;
       }
     });
 

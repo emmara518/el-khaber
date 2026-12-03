@@ -10,6 +10,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { StorageModule } from '../storage/storage.module';
 
 import { AdminGrantsController, AdminNotificationsController, AdminPaymentsController } from './admin-payments.controller';
+import { AdminPlansController, AdminSubscriptionsViewController } from './admin-plans.controller';
+import { AdminPlansService } from './admin-plans.service';
 import { AdminProofController } from './admin-proof.controller';
 import { PaymentsService } from './payments.service';
 import { ProofController } from './proof.controller';
@@ -27,10 +29,12 @@ import { SubscriptionsService } from './subscriptions.service';
     AdminPaymentsController,
     AdminGrantsController,
     AdminNotificationsController,
+    AdminPlansController,
+    AdminSubscriptionsViewController,
     ProofController,
     AdminProofController,
   ],
-  providers: [SubscriptionsService, PaymentsService, ProofService],
+  providers: [SubscriptionsService, PaymentsService, ProofService, AdminPlansService],
   exports: [SubscriptionsService, PaymentsService, ProofService],
 })
 export class SubscriptionsModule {}

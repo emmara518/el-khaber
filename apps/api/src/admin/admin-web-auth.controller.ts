@@ -73,6 +73,7 @@ export class AdminWebAuthController {
   @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
   @ApiEnvelopeError(401, 'Invalid credentials.')
   @ApiEnvelopeError(403, 'Origin is not allow-listed.')
+  @ApiEnvelopeError(429, 'Login locked after repeated failures (Retry-After header; canonical envelope).')
   async login(
     @Body() body: AdminLoginInput,
     @Req() req: Request,

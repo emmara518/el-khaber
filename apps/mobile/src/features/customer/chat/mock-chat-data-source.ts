@@ -7,14 +7,11 @@
  * error/retry path is verifiable. No persistence is claimed.
  */
 
+import { ChatSendError } from './chat-errors';
+
 import type { ChatDataSource, ChatMessage, ChatRole, ChatSender } from './chat-types';
 
-export class ChatSendError extends Error {
-  constructor(message = 'فشل إرسال الرسالة. تحقق من الاتصال وحاول مجددًا') {
-    super(message);
-    this.name = 'ChatSendError';
-  }
-}
+export { ChatSendError };
 
 const SEEDS: Record<string, ReadonlyArray<ChatMessage>> = {
   'req-chat-order-001': [

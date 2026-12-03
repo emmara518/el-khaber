@@ -35,6 +35,37 @@ export class SharedStoreLoginAttemptGuard {
   }
 
   /**
+   * Honest lockout TTL (F-1): the remaining seconds until the BINDING
+   * budget resets, or null when nothing is locked. Purely a read of the
+   * existing fixed-window state — thresholds, budgets, and durations are
+   * unchanged; this only makes the lock signal actionable (Retry-After).
+   * The value reveals lock STATE only, never whether an account exists
+   * (unknown identifiers lock identically — see AuthService.login).
+   */
+  async lockedRetryAfterSeconds(
+    identifier: string,
+    ip: string,
+    scope: LoginAttemptScope = 'user',
+  ): Promise<number | null> {
+    const [pair, perIp, perUser] = await Promise.all([
+      this.rateLimit.peekLimit('login', this.key(scope, identifier, ip)),
+      this.rateLimit.peekLimit('login-ip', this.ipKey(scope, ip)),
+      this.rateLimit.peekLimit('login-user', this.userKey(scope, identifier)),
+    ]);
+    const now = Date.now();
+    const remaining = (result: Awaited<ReturnType<RateLimitService['peekLimit']>>): number =>
+      Math.max(1, Math.ceil((result.resetAt.getTime() - now) / 1000));
+    const candidates: number[] = [];
+    if (!pair.allowed) candidates.push(remaining(pair));
+    if (!perIp.allowed) candidates.push(remaining(perIp));
+    if (!perUser.allowed) candidates.push(remaining(perUser));
+    if (candidates.length === 0) {
+      return null;
+    }
+    return Math.max(...candidates);
+  }
+
+  /**
    * Record a failed authentication attempt in all three independent
    * budgets:
    *   - (identifier, ip): 5 failures / 15 min — immediate lock for this pair;
