@@ -14,6 +14,7 @@ import {
   canReject,
   decideRequestAction,
   requestActionErrorAr,
+  requestActionsForStatus,
 } from './request-policy';
 import {
   filterTechnicianRequests,
@@ -25,15 +26,22 @@ import { useTechnicianRequestsViewModel } from './use-technician-requests-view-m
 describe('documented transition policy (docs/07_API.md §22)', () => {
   it('accepts pending → accepted only', () => {
     expect(decideRequestAction('pending', 'accept')).toEqual({ ok: true, next: 'accepted' });
-    for (const s of ['accepted', 'on_the_way', 'in_progress', 'completed', 'cancelled'] as const) {
+    for (const s of [
+      'accepted',
+      'on_the_way',
+      'in_progress',
+      'completed',
+      'cancelled',
+      'rejected',
+    ] as const) {
       expect(decideRequestAction(s, 'accept').ok).toBe(false);
     }
   });
 
-  it('rejects pending|accepted → cancelled only', () => {
-    expect(decideRequestAction('pending', 'reject')).toEqual({ ok: true, next: 'cancelled' });
-    expect(decideRequestAction('accepted', 'reject')).toEqual({ ok: true, next: 'cancelled' });
-    for (const s of ['on_the_way', 'in_progress', 'completed', 'cancelled'] as const) {
+  it('rejects pending|accepted into the distinct rejected state', () => {
+    expect(decideRequestAction('pending', 'reject')).toEqual({ ok: true, next: 'rejected' });
+    expect(decideRequestAction('accepted', 'reject')).toEqual({ ok: true, next: 'rejected' });
+    for (const s of ['on_the_way', 'in_progress', 'completed', 'cancelled', 'rejected'] as const) {
       expect(decideRequestAction(s, 'reject').ok).toBe(false);
     }
   });
@@ -41,7 +49,12 @@ describe('documented transition policy (docs/07_API.md §22)', () => {
   it('marks terminal states distinctly', () => {
     expect(decideRequestAction('completed', 'accept')).toEqual({ ok: false, reason: 'terminal' });
     expect(decideRequestAction('cancelled', 'reject')).toEqual({ ok: false, reason: 'terminal' });
-    expect(decideRequestAction('on_the_way', 'accept')).toEqual({ ok: false, reason: 'invalid_transition' });
+    expect(decideRequestAction('rejected', 'reject')).toEqual({ ok: false, reason: 'terminal' });
+    expect(decideRequestAction('rejected', 'accept')).toEqual({ ok: false, reason: 'terminal' });
+    expect(decideRequestAction('on_the_way', 'accept')).toEqual({
+      ok: false,
+      reason: 'invalid_transition',
+    });
   });
 
   it('exposes canAccept/canReject helpers', () => {
@@ -57,17 +70,41 @@ describe('documented transition policy (docs/07_API.md §22)', () => {
     expect(requestActionErrorAr('terminal')).toContain('مغلق');
     expect(requestActionErrorAr('unknown')).toContain('حاول');
   });
+
+  // Regression guard for F-02: the list must expose the SAME actions the
+  // policy allows — not a hardcoded `status === 'pending'` check.
+  it('derives row actions from the policy (UI cannot drift from behavior)', () => {
+    expect(requestActionsForStatus('pending')).toEqual({ canAccept: true, canReject: true });
+    // An accepted request is reject-able (accepted → rejected) even though
+    // it is not accept-able — the previous `status === 'pending'` gate hid
+    // this action entirely.
+    expect(requestActionsForStatus('accepted')).toEqual({ canAccept: false, canReject: true });
+    expect(requestActionsForStatus('on_the_way')).toEqual({ canAccept: false, canReject: false });
+    expect(requestActionsForStatus('in_progress')).toEqual({ canAccept: false, canReject: false });
+    expect(requestActionsForStatus('completed')).toEqual({ canAccept: false, canReject: false });
+    expect(requestActionsForStatus('cancelled')).toEqual({ canAccept: false, canReject: false });
+    expect(requestActionsForStatus('rejected')).toEqual({ canAccept: false, canReject: false });
+  });
 });
 
 describe('request filtering + lookup', () => {
   it('covers every documented state in the filter chips', () => {
-    expect(TECHNICIAN_REQUEST_FILTERS.map((f) => f.id)).toEqual(
-      ['all', 'pending', 'accepted', 'on_the_way', 'in_progress', 'completed', 'cancelled'],
-    );
+    expect(TECHNICIAN_REQUEST_FILTERS.map((f) => f.id)).toEqual([
+      'all',
+      'pending',
+      'accepted',
+      'on_the_way',
+      'in_progress',
+      'completed',
+      'cancelled',
+      'rejected',
+    ]);
   });
 
   it('filters deterministically and empties cleanly', async () => {
-    const requests = await new MockTechnicianRequestsDataSource().getRequests({ role: 'technician' });
+    const requests = await new MockTechnicianRequestsDataSource().getRequests({
+      role: 'technician',
+    });
     expect(filterTechnicianRequests(requests, 'all')).toHaveLength(requests.length);
     const pending = filterTechnicianRequests(requests, 'pending');
     expect(pending.length).toBeGreaterThan(0);
@@ -75,13 +112,17 @@ describe('request filtering + lookup', () => {
   });
 
   it('looks up by id and misses cleanly', async () => {
-    const requests = await new MockTechnicianRequestsDataSource().getRequests({ role: 'technician' });
+    const requests = await new MockTechnicianRequestsDataSource().getRequests({
+      role: 'technician',
+    });
     expect(findTechnicianRequest(requests, 'tin-001')?.customerNameAr).toBe('أم نورة');
     expect(findTechnicianRequest(requests, 'nope')).toBeNull();
   });
 
   it('shares identities with the technician home preview', async () => {
-    const requests = await new MockTechnicianRequestsDataSource().getRequests({ role: 'technician' });
+    const requests = await new MockTechnicianRequestsDataSource().getRequests({
+      role: 'technician',
+    });
     expect(findTechnicianRequest(requests, 'tin-001')).not.toBeNull();
     expect(findTechnicianRequest(requests, 'tin-002')).not.toBeNull();
   });
@@ -97,10 +138,14 @@ describe('accept / reject mutations', () => {
     expect(findTechnicianRequest(list, 'tin-001')?.status).toBe('accepted');
   });
 
-  it('rejects a pending and an accepted request into cancelled', async () => {
+  it('rejects a pending and an accepted request into rejected', async () => {
     const source = new MockTechnicianRequestsDataSource();
-    expect((await source.rejectRequest({ role: 'technician', requestId: 'tin-002' })).status).toBe('cancelled');
-    expect((await source.rejectRequest({ role: 'technician', requestId: 'tin-003' })).status).toBe('cancelled');
+    expect((await source.rejectRequest({ role: 'technician', requestId: 'tin-002' })).status).toBe(
+      'rejected',
+    );
+    expect((await source.rejectRequest({ role: 'technician', requestId: 'tin-003' })).status).toBe(
+      'rejected',
+    );
   });
 
   it('rejects invalid transitions without mutating', async () => {

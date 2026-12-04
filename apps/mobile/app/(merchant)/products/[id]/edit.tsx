@@ -1,40 +1,20 @@
-import { useLocalSearchParams } from 'expo-router';
+import { lazyScreen } from '@/ui/lazy-screen';
 
-import MerchantProductFormScreen from '../../../../src/features/merchant/products/merchant-product-form-screen';
-import {
-  draftFromProduct,
-  findMerchantProduct,
-} from '../../../../src/features/merchant/products/merchant-product-types';
-import { sharedMerchantProductsSource } from '../../../../src/features/merchant/products/mock-merchant-products-data-source';
-import { useMerchantProductsViewModel } from '../../../../src/features/merchant/products/use-merchant-products-view-model';
+const Screen = lazyScreen(
+  () => import('@/features/merchant/products/screens').then((m) => ({ default: m.EditProductRouteScreen })),
+);
 
 /**
  * Route entry: Edit Product (M-D) — edit mode prefilled from the
  * shared session source by typed product id; the id is preserved.
+ * A missing/unknown id is an honest "not found" state — never an
+ * empty form that would PATCH a non-existent product.
+ *
+ * The screen implementation lives behind a lazy route chunk
+ * (perf-remediation sprint 2026-12-02): this route file stays in the
+ * entry bundle for the router table + static HTML shell, while the
+ * feature module is fetched on first navigation to this route.
  */
 export default function EditProductRoute() {
-  const params = useLocalSearchParams<{ id?: string }>();
-  const productId = typeof params.id === 'string' ? params.id : '';
-  const { status, data } = useMerchantProductsViewModel(sharedMerchantProductsSource);
-  const product = status === 'loaded' ? findMerchantProduct(data ?? [], productId) : null;
-
-  if (status === 'loading') return null;
-  if (product === null) {
-    return (
-      <MerchantProductFormScreen
-        mode="edit"
-        productId={productId}
-        source={sharedMerchantProductsSource}
-      />
-    );
-  }
-  return (
-    <MerchantProductFormScreen
-      key={product.id}
-      mode="edit"
-      productId={product.id}
-      initial={draftFromProduct(product)}
-      source={sharedMerchantProductsSource}
-    />
-  );
+  return <Screen />;
 }

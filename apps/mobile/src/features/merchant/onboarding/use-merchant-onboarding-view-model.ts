@@ -9,7 +9,8 @@
 
 import { useCallback, useEffect, useReducer, useState } from 'react';
 
-import { MockMerchantProfileDataSource } from '../profile/mock-merchant-profile-data-source';
+import { toUserMessage } from '../../../lib/api-error';
+import { ApiMerchantProfileDataSource } from '../profile/api-merchant-profile-data-source';
 
 import {
   INITIAL_MERCHANT_ONBOARDING_STATE,
@@ -37,7 +38,7 @@ export interface MerchantOnboardingViewModel {
 
 export function useMerchantOnboardingViewModel(
   initialDraft?: MerchantProfileDraft,
-  source: MerchantProfileDataSource = new MockMerchantProfileDataSource(),
+  source: MerchantProfileDataSource = new ApiMerchantProfileDataSource(),
 ): MerchantOnboardingViewModel {
   const [machine, dispatch] = useReducer(merchantOnboardingReducer, INITIAL_MERCHANT_ONBOARDING_STATE);
   const [submitStatus, setSubmitStatus] = useState<MerchantSubmitStatus>('idle');
@@ -66,7 +67,7 @@ export function useMerchantOnboardingViewModel(
         setSubmitted(result);
         setSubmitStatus('submitted');
       } catch (err) {
-        setSubmitError(err instanceof Error ? err.message : 'فشل إرسال بيانات المتجر');
+        setSubmitError(toUserMessage(err, 'فشل إرسال بيانات المتجر'));
         setSubmitStatus('error');
       }
     })();

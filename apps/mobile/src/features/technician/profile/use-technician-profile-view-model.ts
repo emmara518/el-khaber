@@ -1,14 +1,28 @@
 /**
- * View-model hook for the technician profile (view + edit + save).
- * Accepts a data-source override for deterministic QA of every
- * verification state.
+ * View-model hook for the technician profile (view + edit + save)
+ * plus the WP-01 profile-photo flow (pick → preview → upload, delete
+ * with confirm, retry on failure). Accepts a data-source override for
+ * deterministic QA of every verification state.
  */
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { MockTechnicianProfileDataSource } from './mock-technician-profile-data-source';
+import { toUserError, toUserMessage } from '../../../lib/api-error';
+import {
+  pickProfilePhotoFromLibrary,
+  profilePhotoSizeErrorAr,
+  takeProfilePhotoWithCamera,
+  type PickedPhoto,
+} from '../../../lib/profile-photo';
 
-import type { TechnicianProfile, TechnicianProfileDataSource, TechnicianProfileDraft } from './technician-profile-types';
+import { ApiTechnicianProfileDataSource } from './api-technician-profile-data-source';
+
+import type {
+  TechnicianProfile,
+  TechnicianProfileDataSource,
+  TechnicianProfileDraft,
+} from './technician-profile-types';
+import type { ProfilePhotoStatus } from '../../../ui/profile-photo-section';
 
 export type TechnicianProfileLoadStatus = 'loading' | 'loaded' | 'error';
 export type TechnicianProfileSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -25,11 +39,23 @@ export interface TechnicianProfileViewModel {
   saveError: string | null;
   save: (draft: TechnicianProfileDraft) => void;
   retrySave: (draft: TechnicianProfileDraft) => void;
+  pendingPhoto: PickedPhoto | null;
+  photoStatus: ProfilePhotoStatus;
+  photoError: string | null;
+  pickFromLibrary: () => void;
+  takeWithCamera: () => void;
+  confirmPhotoUpload: () => void;
+  cancelPendingPhoto: () => void;
+  deletePhoto: () => void;
+  retryPhoto: () => void;
+  dismissPhotoStatus: () => void;
 }
 
 export function useTechnicianProfileViewModel(
-  source: TechnicianProfileDataSource = new MockTechnicianProfileDataSource(),
+  sourceOverride?: TechnicianProfileDataSource,
 ): TechnicianProfileViewModel {
+  const [defaultSource] = useState(() => new ApiTechnicianProfileDataSource());
+  const source = sourceOverride ?? defaultSource;
   const [attempt, setAttempt] = useState(0);
   const [loadStatus, setLoadStatus] = useState<TechnicianProfileLoadStatus>('loading');
   const [loadError, setLoadError] = useState<Error | null>(null);
@@ -37,6 +63,10 @@ export function useTechnicianProfileViewModel(
   const [editing, setEditing] = useState(false);
   const [saveStatus, setSaveStatus] = useState<TechnicianProfileSaveStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<PickedPhoto | null>(null);
+  const [photoStatus, setPhotoStatus] = useState<ProfilePhotoStatus>('idle');
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [lastAction, setLastAction] = useState<'upload' | 'delete' | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,7 +81,7 @@ export function useTechnicianProfileViewModel(
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setLoadError(err instanceof Error ? err : new Error(String(err)));
+        setLoadError(toUserError(err, 'تعذّر تحميل البيانات. حاول مرة أخرى.'));
         setLoadStatus('error');
       });
     return () => {
@@ -70,13 +100,126 @@ export function useTechnicianProfileViewModel(
           setProfile(updated);
           setSaveStatus('saved');
         } catch (err) {
-          setSaveError(err instanceof Error ? err.message : 'فشل حفظ الملف');
+          setSaveError(toUserMessage(err, 'فشل حفظ الملف'));
           setSaveStatus('error');
         }
       })();
     },
     [source, saveStatus],
   );
+
+  const busyPhoto =
+    photoStatus === 'picking' || photoStatus === 'uploading' || photoStatus === 'deleting';
+
+  const settlePicked = useCallback((photo: PickedPhoto | null, deniedMessage: string | null) => {
+    if (photo === null && deniedMessage === null) {
+      setPhotoStatus('idle');
+      return;
+    }
+    if (deniedMessage !== null) {
+      setPhotoError(deniedMessage);
+      setPhotoStatus('error');
+      return;
+    }
+    const sizeError = profilePhotoSizeErrorAr(photo?.sizeBytes ?? null);
+    if (sizeError !== null) {
+      setPhotoError(sizeError);
+      setPhotoStatus('error');
+      return;
+    }
+    setPendingPhoto(photo);
+    setPhotoStatus('idle');
+  }, []);
+
+  const pickFromLibrary = useCallback(() => {
+    if (busyPhoto) return;
+    setPhotoStatus('picking');
+    setPhotoError(null);
+    void (async () => {
+      const result = await pickProfilePhotoFromLibrary();
+      if (result.outcome === 'cancelled') {
+        setPhotoStatus('idle');
+      } else if (result.outcome === 'denied') {
+        settlePicked(null, result.messageAr);
+      } else {
+        settlePicked(result.photo, null);
+      }
+    })();
+  }, [busyPhoto, settlePicked]);
+
+  const takeWithCamera = useCallback(() => {
+    if (busyPhoto) return;
+    setPhotoStatus('picking');
+    setPhotoError(null);
+    void (async () => {
+      const result = await takeProfilePhotoWithCamera();
+      if (result.outcome === 'cancelled') {
+        setPhotoStatus('idle');
+      } else if (result.outcome === 'denied') {
+        settlePicked(null, result.messageAr);
+      } else {
+        settlePicked(result.photo, null);
+      }
+    })();
+  }, [busyPhoto, settlePicked]);
+
+  const confirmPhotoUpload = useCallback(() => {
+    if (pendingPhoto === null || photoStatus === 'uploading') return;
+    setPhotoStatus('uploading');
+    setPhotoError(null);
+    setLastAction('upload');
+    const photo = pendingPhoto;
+    void (async () => {
+      try {
+        const updated = await source.uploadAvatar({ role: 'technician', photo });
+        setProfile(updated);
+        setPendingPhoto(null);
+        setPhotoStatus('uploaded');
+      } catch (err) {
+        setPhotoError(toUserMessage(err, 'فشل رفع الصورة. حاول مجددًا.'));
+        setPhotoStatus('error');
+      }
+    })();
+  }, [pendingPhoto, photoStatus, source]);
+
+  const cancelPendingPhoto = useCallback(() => {
+    setPendingPhoto(null);
+    setPhotoStatus((s) => (s === 'uploading' || s === 'deleting' ? s : 'idle'));
+    setPhotoError(null);
+  }, []);
+
+  const deletePhoto = useCallback(() => {
+    if (photoStatus === 'uploading' || photoStatus === 'deleting') return;
+    setPhotoStatus('deleting');
+    setPhotoError(null);
+    setLastAction('delete');
+    void (async () => {
+      try {
+        const updated = await source.deleteAvatar({ role: 'technician' });
+        setProfile(updated);
+        setPhotoStatus('deleted');
+      } catch (err) {
+        setPhotoError(toUserMessage(err, 'فشل حذف الصورة. حاول مجددًا.'));
+        setPhotoStatus('error');
+      }
+    })();
+  }, [photoStatus, source]);
+
+  const retryPhoto = useCallback(() => {
+    setPhotoStatus('idle');
+    setPhotoError(null);
+    if (lastAction === 'delete') {
+      deletePhoto();
+    } else if (lastAction === 'upload' && pendingPhoto !== null) {
+      confirmPhotoUpload();
+    }
+  }, [lastAction, pendingPhoto, confirmPhotoUpload, deletePhoto]);
+
+  const dismissPhotoStatus = useCallback(() => {
+    setPhotoStatus('idle');
+    setPhotoError(null);
+    setLastAction(null);
+  }, []);
 
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
   const startEdit = useCallback(() => {
@@ -110,5 +253,15 @@ export function useTechnicianProfileViewModel(
     saveError,
     save: persist,
     retrySave,
+    pendingPhoto,
+    photoStatus,
+    photoError,
+    pickFromLibrary,
+    takeWithCamera,
+    confirmPhotoUpload,
+    cancelPendingPhoto,
+    deletePhoto,
+    retryPhoto,
+    dismissPhotoStatus,
   };
 }

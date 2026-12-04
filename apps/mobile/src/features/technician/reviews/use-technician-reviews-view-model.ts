@@ -5,9 +5,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { MockTechnicianReviewsDataSource, type TechnicianReviewsDataSource } from './technician-reviews-types';
+import { toUserError } from '../../../lib/api-error';
 
-import type { TechnicianReviewsSummary } from './technician-reviews-types';
+import { ApiTechnicianReviewsDataSource } from './api-technician-reviews-data-source';
+
+import type { TechnicianReviewsDataSource, TechnicianReviewsSummary } from './technician-reviews-types';
 
 export type TechnicianReviewsStatus = 'loading' | 'loaded' | 'error';
 
@@ -19,7 +21,7 @@ export interface TechnicianReviewsState {
 }
 
 export function useTechnicianReviewsViewModel(
-  source: TechnicianReviewsDataSource = new MockTechnicianReviewsDataSource(),
+  source: TechnicianReviewsDataSource = new ApiTechnicianReviewsDataSource(),
 ): TechnicianReviewsState {
   const [stableSource] = useState(() => source);
   const [attempt, setAttempt] = useState(0);
@@ -43,7 +45,7 @@ export function useTechnicianReviewsViewModel(
         setState({
           status: 'error',
           data: null,
-          error: err instanceof Error ? err : new Error(String(err)),
+          error: toUserError(err, 'تعذّر تحميل التقييمات. حاول مرة أخرى.'),
         });
       });
     return () => {

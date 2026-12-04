@@ -1,0 +1,121 @@
+﻿# Render Blueprint - EL-KHABIR API (isolated UAT / production environment)
+#
+# Deploys the existing NestJS API with apps/api/Dockerfile (monorepo-root
+# build context). No Render database or Key Value is created.
+#
+# DATABASE_URL / DIRECT_URL are secrets and MUST point at the isolated
+# UAT/production database - never khabir-dev. Verify the target host in the
+# Render dashboard before the first deploy.
+#
+# Secrets are never stored here (`sync: false`). Apply this blueprint only
+# after the owner approves the paid plan, the database, and the secrets.
+#
+# Migration policy (owner decision 2026-11-02): migrations are NEVER run by
+# container startup. Apply them explicitly from a trusted machine with:
+#   node apps/api/scripts/migrate-deploy.mjs   (uses DIRECT_URL, fail-closed)
+# /api/v1/ready returns 503 while _prisma_migrations has unfinished rows, so
+# a deploy without migrations never serves traffic. autoDeploy stays false.
+
+services:
+  - type: web
+    name: khabir-api
+    runtime: docker
+    plan: free                        # upgrade requires explicit owner approval
+    region: frankfurt                 # keep in the EU database region
+    repo: https://github.com/emmara518/el-khaber
+    # RC5 release-candidate branch. The integration work (Lanes A/B/C + C-04 +
+    # integrity pass + hotfixes 1-5) lives ONLY here. The owner must create this
+    # branch from the reviewed RC5 baseline before any manual deploy; autoDeploy
+    # stays false so an older branch can never ship automatically.
+    branch: release/rc5-go-live-20261121
+    autoDeploy: false                 # deploys require an explicit manual action
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    # Readiness (database + migrations + schema), not process-only liveness.
+    healthCheckPath: /api/v1/ready
+    envVars:
+      # --- runtime ---
+      - key: NODE_ENV
+        value: production
+      - key: API_GLOBAL_PREFIX
+        value: api/v1
+      # Exact admin + landing origins for the approved production domains.
+      # Deliberately not hardcoded to the retired UAT host.
+      - key: CORS_ORIGINS
+        sync: false
+
+      # Exactly one Render proxy hop. Numeric (never "true"). Update only if
+      # the proxy topology changes.
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: REPLICAS
+        value: "1"
+      - key: MULTI_INSTANCE
+        value: "false"
+
+      # Request budgets (per instance for the general limiter; auth and
+      # login lockout are PostgreSQL-backed).
+      - key: RATE_LIMIT_TTL
+        value: "60"
+      - key: RATE_LIMIT_MAX
+        value: "120"
+      - key: AUTH_RATE_LIMIT_MAX
+        value: "10"
+      - key: AUTH_LOGIN_IP_MAX
+        value: "5"
+      - key: AUTH_LOGIN_IP_TTL
+        value: "900"
+      - key: AUTH_LOGIN_USER_MAX
+        value: "20"
+      - key: AUTH_LOGIN_USER_TTL
+        value: "3600"
+
+      # --- database: ISOLATED UAT/PROD ONLY (never khabir-dev) ---
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+
+      # --- auth secrets: >= 32 random characters each, and different ---
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: ADMIN_JWT_ACCESS_SECRET
+        sync: false
+
+      # --- payment proof storage (local is refused in production) ---
+      - key: PROOF_STORAGE_PROVIDER
+        value: s3
+      - key: PROOF_S3_BUCKET
+        sync: false
+      - key: PROOF_S3_REGION
+        value: auto
+      - key: PROOF_S3_ENDPOINT
+        sync: false
+      - key: PROOF_S3_ACCESS_KEY_ID
+        sync: false
+      - key: PROOF_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: PROOF_URL_TTL_SECONDS
+        value: "300"
+
+      # --- avatar storage (local is refused at boot in production; unset would crash main.js) ---
+      - key: AVATAR_STORAGE_PROVIDER
+        value: s3
+      - key: AVATAR_S3_BUCKET
+        sync: false
+      - key: AVATAR_S3_REGION
+        value: auto
+      - key: AVATAR_S3_ENDPOINT
+        sync: false
+      - key: AVATAR_S3_ACCESS_KEY_ID
+        sync: false
+      - key: AVATAR_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: AVATAR_PUBLIC_BASE_URL
+        sync: false
+
+      # --- password-reset delivery (email webhook) ---
+      - key: PASSWORD_RESET_DELIVERY_URL
+        sync: false
+      - key: PASSWORD_RESET_DELIVERY_TOKEN
+        sync: false

@@ -16,19 +16,37 @@ import { useCustomerRequestsViewModel } from './use-customer-requests-view-model
 
 const SAMPLE: ReadonlyArray<CustomerRequestItem> = [
   {
-    id: 'a', applianceAr: 'غسالة', taskAr: 'x', brandAndModel: 'y',
-    technicianNameAr: 'z', technicianInitialsAr: 'ز',
-    status: 'pending', statusLabelAr: 'قيد الانتظار', scheduledLabelAr: 'غدًا',
+    id: 'a',
+    applianceAr: 'غسالة',
+    taskAr: 'x',
+    brandAndModel: 'y',
+    technicianNameAr: 'z',
+    technicianInitialsAr: 'ز',
+    status: 'pending',
+    statusLabelAr: 'قيد الانتظار',
+    scheduledLabelAr: 'غدًا',
   },
   {
-    id: 'b', applianceAr: 'مكيف', taskAr: 'x', brandAndModel: 'y',
-    technicianNameAr: 'z', technicianInitialsAr: 'ز',
-    status: 'in_progress', statusLabelAr: 'قيد التنفيذ', scheduledLabelAr: 'اليوم',
+    id: 'b',
+    applianceAr: 'مكيف',
+    taskAr: 'x',
+    brandAndModel: 'y',
+    technicianNameAr: 'z',
+    technicianInitialsAr: 'ز',
+    status: 'in_progress',
+    statusLabelAr: 'قيد التنفيذ',
+    scheduledLabelAr: 'اليوم',
   },
   {
-    id: 'c', applianceAr: 'ثلاجة', taskAr: 'x', brandAndModel: 'y',
-    technicianNameAr: 'z', technicianInitialsAr: 'ز',
-    status: 'completed', statusLabelAr: 'مكتمل', scheduledLabelAr: 'أمس',
+    id: 'c',
+    applianceAr: 'ثلاجة',
+    taskAr: 'x',
+    brandAndModel: 'y',
+    technicianNameAr: 'z',
+    technicianInitialsAr: 'ز',
+    status: 'completed',
+    statusLabelAr: 'مكتمل',
+    scheduledLabelAr: 'أمس',
   },
 ];
 
@@ -48,7 +66,14 @@ describe('request status filter', () => {
 
   it('exposes a filter chip for every lifecycle state', () => {
     expect(REQUEST_FILTERS.map((f) => f.id)).toEqual([
-      'all', 'pending', 'accepted', 'on_the_way', 'in_progress', 'completed', 'cancelled',
+      'all',
+      'pending',
+      'accepted',
+      'on_the_way',
+      'in_progress',
+      'completed',
+      'cancelled',
+      'rejected',
     ]);
   });
 });
@@ -58,7 +83,15 @@ describe('requests mock contract', () => {
     const data = await new MockCustomerRequestsDataSource().getRequests({ role: 'customer' });
     expect(data.requests.length).toBeGreaterThan(0);
     for (const r of data.requests) {
-      expect(['pending', 'accepted', 'on_the_way', 'in_progress', 'completed', 'cancelled']).toContain(r.status);
+      expect([
+        'pending',
+        'accepted',
+        'on_the_way',
+        'in_progress',
+        'completed',
+        'cancelled',
+        'rejected',
+      ]).toContain(r.status);
       expect(r.statusLabelAr.length).toBeGreaterThan(0);
       expect(r.taskAr.length).toBeGreaterThan(0);
     }

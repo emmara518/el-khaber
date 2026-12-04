@@ -12,6 +12,12 @@ export interface TechnicianReviewItem {
   readonly rating: number;
   readonly textAr: string;
   readonly dateAr: string;
+  /**
+   * "Problem solved? Yes/No" (docs/03 §14). Optional in the display
+   * model so older seeds keep compiling; the API mapper fills it from
+   * `ReviewSummaryDto.problemResolved` (null when unset).
+   */
+  readonly problemResolved?: boolean | null;
 }
 
 export interface TechnicianReviewsSummary {
@@ -41,7 +47,7 @@ export class MockTechnicianReviewsDataSource implements TechnicianReviewsDataSou
       reviewCount: 213,
       reviews: [
         {
-          id: 'tr-1', authorAr: 'أبو تركي', rating: 5,
+          id: 'tr-1', authorAr: 'أبو يوسف', rating: 5,
           textAr: 'ممتاز، حل مشكلة التبريد من أول زيارة.', dateAr: 'قبل ٣ أيام',
         },
         {

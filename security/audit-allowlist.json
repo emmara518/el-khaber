@@ -1,0 +1,4 @@
+{
+  "$comment": "Narrow, expiring waivers enforced by scripts/audit-gate.mjs. Critical advisories can never be waived; every entry needs a justification, owner, and expiresAt (expired entries fail the gate). Empty by design: the RC5 moderate advisories are accepted through the O8 owner decision record (FINAL_GO_BLOCKERS.md G-12), NOT through this file. Do not turn risk acceptance into an allowlist entry.",
+  "entries": []
+}

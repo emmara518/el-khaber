@@ -1,12 +1,18 @@
+import { lazyScreen } from '@/ui/lazy-screen';
+
+const Screen = lazyScreen(() => import('@/features/merchant/onboarding/merchant-onboarding-route-screen'));
+
 /**
  * Route entry: Merchant Onboarding (M-B).
  * Stepped flow (identity → business → contact → review → submit →
  * pending). Rejected/action_required merchants arrive via the
- * profile update-data entry and continue with saved data.
+ * update-data entry with `?resume=1` and continue with saved data.
+ *
+ * The screen implementation lives behind a lazy route chunk
+ * (perf-remediation sprint 2026-12-02): this route file stays in the
+ * entry bundle for the router table + static HTML shell, while the
+ * feature module is fetched on first navigation to this route.
  */
-
-import MerchantOnboardingScreen from '../../src/features/merchant/onboarding/merchant-onboarding-screen';
-
 export default function MerchantOnboardingRoute() {
-  return <MerchantOnboardingScreen />;
+  return <Screen />;
 }

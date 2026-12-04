@@ -1,24 +1,28 @@
 /**
- * Auth controller. Exposes the six authentication endpoints defined in
- * docs/07_API.md §4. All endpoints are `@Public()` — the JwtAuthGuard
- * does not gate them. Rate limiting is applied per docs/05_TECH_ARCHITECTURE.md §6
- * and the throttler configuration in the module.
+ * Auth controller. Exposes the authentication endpoints defined in
+ * docs/07_API.md §4. Credential-recovery endpoints are `@Public()`; the
+ * authenticated change-password endpoint requires a valid access token.
+ * Rate limiting is applied per docs/05_TECH_ARCHITECTURE.md §6 and the
+ * throttler configuration in the module.
  */
 
 
 import {
+  changePasswordSchema,
   forgotPasswordSchema,
   loginSchema,
   logoutSchema,
   refreshSchema,
   registerSchema,
   resetPasswordSchema,
+  verifyEmailSchema,
   type ForgotPasswordInput,
   type LoginInput,
   type LogoutInput,
   type RefreshInput,
   type RegisterInput,
   type ResetPasswordInput,
+  type VerifyEmailInput,
 } from '@khabir/shared-validation';
 import {
   Body,
@@ -26,12 +30,13 @@ import {
   HttpCode,
   Post,
   Req,
+  UseGuards,
   UsePipes,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 
-import { Public } from '../common/decorators';
+import { AuthThrottle, CurrentUser, Public, type RequestUser } from '../common/decorators';
+import { JwtAuthGuard } from '../common/jwt-auth.guard';
 import {
   ApiEnvelopeError,
   ApiEnvelopeOk,
@@ -46,7 +51,7 @@ import type { ApiSuccess, AuthSessionDto } from '@khabir/shared-types';
 import type { Request } from 'express';
 
 // Tighter rate limit on auth-sensitive endpoints per docs/05_TECH_ARCHITECTURE.md §6.
-const authThrottle = (): MethodDecorator => Throttle({ auth: {} });
+
 
 @ApiTags('auth')
 @Controller('auth')
@@ -59,7 +64,7 @@ export class AuthController {
   @Public()
   @Post('register')
   @HttpCode(201)
-  @authThrottle()
+  @AuthThrottle()
   @UsePipes(new ZodValidationPipe(registerSchema))
   @ApiZodBody(registerSchema)
   @ApiEnvelopeOk('AuthSessionDto', 201, 'Account created; session issued.')
@@ -77,12 +82,13 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
-  @authThrottle()
+  @AuthThrottle()
   @UsePipes(new ZodValidationPipe(loginSchema))
   @ApiZodBody(loginSchema)
   @ApiEnvelopeOk('AuthSessionDto', 200, 'Session issued.')
   @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
   @ApiEnvelopeError(401, 'Invalid credentials (canonical error envelope).')
+  @ApiEnvelopeError(429, 'Login locked after repeated failures (Retry-After header; canonical envelope).')
   login(
     @Body() body: LoginInput,
     @Req() req: Request,
@@ -95,7 +101,7 @@ export class AuthController {
   @Public()
   @Post('refresh')
   @HttpCode(200)
-  @authThrottle()
+  @AuthThrottle()
   @UsePipes(new ZodValidationPipe(refreshSchema))
   @ApiZodBody(refreshSchema)
   @ApiEnvelopeOk('AuthSessionDto', 200, 'Rotated session issued.')
@@ -112,7 +118,6 @@ export class AuthController {
   @Public()
   @Post('logout')
   @HttpCode(204)
-  @authThrottle()
   @UsePipes(new ZodValidationPipe(logoutSchema))
   @ApiZodBody(logoutSchema)
   @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
@@ -120,10 +125,59 @@ export class AuthController {
     await this.auth.logout(body.refreshToken);
   }
 
+  @Post('change-password')
+  @HttpCode(204)
+  @AuthThrottle()
+  @UseGuards(JwtAuthGuard)
+  @ApiZodBody(changePasswordSchema)
+  @ApiBearerAuth('bearer')
+  @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
+  @ApiEnvelopeError(401, 'Missing/invalid access token or wrong current password.')
+  async changePassword(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(changePasswordSchema))
+    body: { current_password: string; new_password: string },
+  ): Promise<void> {
+    await this.auth.changePassword(user.id, {
+      currentPassword: body.current_password,
+      newPassword: body.new_password,
+    });
+  }
+
+  @Public()
+  @Post('verify-email')
+  @HttpCode(200)
+  @AuthThrottle()
+  @UsePipes(new ZodValidationPipe(verifyEmailSchema))
+  @ApiZodBody(verifyEmailSchema)
+  @ApiEnvelopeOk('VerifiedEmailDto', 200, 'Pending email change verified.')
+  @ApiEnvelopeError(401, 'Invalid, expired, or already-used verification token.')
+  async verifyEmail(
+    @Body() body: VerifyEmailInput,
+  ): Promise<ApiSuccess<{ verified: true }>> {
+    await this.auth.verifyEmailToken(body.token);
+    return { data: { verified: true } };
+  }
+
+  @Public()
+  @Post('resend-verification')
+  @HttpCode(202)
+  @AuthThrottle()
+  @UsePipes(new ZodValidationPipe(forgotPasswordSchema))
+  @ApiZodBody(forgotPasswordSchema)
+  @ApiEnvelopeOk('AcceptedDto', 202, 'Always 202; never reveals account state.')
+  @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')
+  async resendVerification(
+    @Body() body: ForgotPasswordInput,
+  ): Promise<ApiSuccess<{ accepted: true }>> {
+    await this.auth.resendSignupVerification(body.email);
+    return { data: { accepted: true } };
+  }
+
   @Public()
   @Post('forgot-password')
   @HttpCode(202)
-  @authThrottle()
+  @AuthThrottle()
   @UsePipes(new ZodValidationPipe(forgotPasswordSchema))
   @ApiZodBody(forgotPasswordSchema)
   @ApiEnvelopeOk('AcceptedDto', 202, 'Always 202; never reveals whether the account exists.')
@@ -144,7 +198,7 @@ export class AuthController {
   @Public()
   @Post('reset-password')
   @HttpCode(204)
-  @authThrottle()
+  @AuthThrottle()
   @UsePipes(new ZodValidationPipe(resetPasswordSchema))
   @ApiZodBody(resetPasswordSchema)
   @ApiEnvelopeError(400, 'Validation failed (canonical error envelope).')

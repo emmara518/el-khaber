@@ -1,6 +1,10 @@
-import { color, radius, spacing, typography } from '@khabir/ui-tokens';
+import { color, radius, spacing } from '@khabir/ui-tokens';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { BrandImage } from './brand-image';
+import { type } from './typography';
+
+import type { BrandAssetName } from './brand-assets';
 import type { OrderStatus } from '../features/customer/home/data/customer-home-types';
 import type { CustomerRequestStatus } from '../features/customer/requests/customer-requests-types';
 import type { MerchantProductStatus } from '../features/merchant/products/merchant-product-types';
@@ -8,6 +12,8 @@ import type { MerchantProductStatus } from '../features/merchant/products/mercha
 interface StatusBadgeProps {
   status: OrderStatus | CustomerRequestStatus | MerchantProductStatus;
   label: string;
+  /** Optional approved status emblem rendered before the label. */
+  icon?: BrandAssetName;
 }
 
 /**
@@ -22,7 +28,7 @@ interface StatusBadgeProps {
  * (success), completed (muted), cancelled (error tint). Product
  * statuses (docs/06 §21): active (success), suspended (muted).
  */
-export function StatusBadge({ status, label }: StatusBadgeProps) {
+export function StatusBadge({ status, label, icon }: StatusBadgeProps) {
   const { background, foreground } = TONE[status];
   return (
     <View
@@ -30,6 +36,7 @@ export function StatusBadge({ status, label }: StatusBadgeProps) {
       accessible
       accessibilityLabel={label}
     >
+      {icon ? <BrandImage name={icon} size={16} /> : null}
       <Text style={[styles.text, { color: foreground }]}>{label}</Text>
     </View>
   );
@@ -39,26 +46,29 @@ const TONE: Record<
   OrderStatus | CustomerRequestStatus | MerchantProductStatus,
   { background: string; foreground: string }
 > = {
-  pending: { background: color.brand.goldSoft, foreground: color.warning.DEFAULT },
+  pending: { background: color.brand.goldSoft, foreground: color.warning.ink },
   accepted: { background: color.brand.navy, foreground: color.surface.base },
   on_the_way: { background: color.brand.gold, foreground: color.brand.navy },
-  in_progress: { background: color.success.soft, foreground: color.success.DEFAULT },
+  in_progress: { background: color.success.soft, foreground: color.success.ink },
   scheduled: { background: color.brand.goldSoft, foreground: color.brand.navy },
   completed: { background: color.surface.subtle, foreground: color.text.secondary },
-  cancelled: { background: color.error.soft, foreground: color.error.DEFAULT },
-  active: { background: color.success.soft, foreground: color.success.DEFAULT },
+  cancelled: { background: color.error.soft, foreground: color.error.ink },
+  rejected: { background: color.error.soft, foreground: color.error.ink },
+  active: { background: color.success.soft, foreground: color.success.ink },
   suspended: { background: color.surface.subtle, foreground: color.text.secondary },
 };
 
 const styles = StyleSheet.create({
   pill: {
     alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[1],
     paddingHorizontal: spacing[3],
     paddingVertical: spacing[1],
     borderRadius: radius.pill,
   },
   text: {
-    fontSize: typography.size.caption,
-    fontWeight: typography.weight.semibold,
+    ...type.label,
   },
 });
