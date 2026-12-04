@@ -10,12 +10,25 @@ export class ApiException extends Error {
   public readonly status: number;
   public readonly code: ErrorCode;
   public readonly fields?: Record<string, string>;
+  /**
+   * Optional `Retry-After` hint (seconds). The ApiExceptionFilter emits it
+   * as a response header when present (e.g. honest login lockout, F-1).
+   * It never appears in the JSON envelope itself.
+   */
+  public readonly retryAfterSeconds?: number;
 
-  constructor(code: ErrorCode, message: string, status: number, fields?: Record<string, string>) {
+  constructor(
+    code: ErrorCode,
+    message: string,
+    status: number,
+    fields?: Record<string, string>,
+    retryAfterSeconds?: number,
+  ) {
     super(message);
     this.code = code;
     this.status = status;
     this.fields = fields;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -56,8 +69,29 @@ export class ConflictException extends ApiException {
 }
 
 export class RateLimitedException extends ApiException {
-  constructor(message = 'Too many requests') {
-    super(ERROR_CODE.RATE_LIMITED, message, 429);
+  constructor(message = 'Too many requests', retryAfterSeconds?: number) {
+    super(ERROR_CODE.RATE_LIMITED, message, 429, undefined, retryAfterSeconds);
+  }
+}
+
+/**
+ * Honest login-lockout signal (F-1). A locked (identifier, ip) pair — or a
+ * locked per-IP / per-account budget — responds with 429 + `Retry-After`
+ * instead of masquerading as `AUTH_INVALID "Invalid credentials"`.
+ *
+ * Enumeration safety is PRESERVED: the lock is keyed on (identifier, ip),
+ * per-IP, and per-identifier budgets that accumulate failures for UNKNOWN
+ * identifiers exactly like known ones (AuthService.login), so the response
+ * never reveals whether the account exists. The message is generic and
+ * carries no account hint. Thresholds and durations are unchanged.
+ *
+ * The code stays inside the canonical docs/07 §21 enum (`RATE_LIMITED` —
+ * the project's 429 code, already mapped client-side) instead of adding a
+ * new enum member to @khabir/shared-types.
+ */
+export class LoginLockedException extends RateLimitedException {
+  constructor(retryAfterSeconds?: number) {
+    super('تم إيقاف تسجيل الدخول مؤقتًا بسبب محاولات فاشلة متكررة. حاول بعد دقائق', retryAfterSeconds);
   }
 }
 
@@ -77,4 +111,14 @@ export class InvalidStateTransitionException extends ApiException {
   constructor(message = 'Invalid state transition') {
     super(ERROR_CODE.INVALID_STATE_TRANSITION, message, 409);
   }
+}
+
+/** True when Prisma reports a unique-constraint violation (P2002). */
+export function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
 }

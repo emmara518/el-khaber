@@ -13,7 +13,9 @@ export type CustomerRequestStatus =
   | 'on_the_way'
   | 'in_progress'
   | 'completed'
-  | 'cancelled';
+  | 'cancelled'
+  /** Technician declined; terminal, no automatic reassignment. */
+  | 'rejected';
 
 export type RequestsFilter = 'all' | CustomerRequestStatus;
 
@@ -45,6 +47,7 @@ export const REQUEST_FILTERS: ReadonlyArray<{ id: RequestsFilter; labelAr: strin
   { id: 'in_progress', labelAr: 'قيد التنفيذ' },
   { id: 'completed', labelAr: 'مكتمل' },
   { id: 'cancelled', labelAr: 'ملغي' },
+  { id: 'rejected', labelAr: 'مرفوض' },
 ];
 
 /** Pure filter helper — unit-tested, reused by the screen. */

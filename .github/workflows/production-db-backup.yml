@@ -1,0 +1,104 @@
+name: production-db-backup
+
+# Temporary launch recovery policy (PITR deferred by owner decision).
+#
+# Required repository secrets (owner action, see ops/BACKUP_AND_RECOVERY.md):
+#   PRODUCTION_DATABASE_URL  - Postgres connection string with dump privileges
+#   BACKUP_ENCRYPTION_KEY    - long random passphrase for at-rest encryption
+#
+# The job exits with a neutral warning (not a failure) while the secrets are
+# absent, so the missing owner action is visible without producing false
+# production incidents.
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+  # On-demand run until the schedule is active on the default branch.
+  # Push a tag such as `backup-20261201` to trigger one backup.
+  push:
+    tags:
+      - 'backup-*'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: production-db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check backup credentials
+        id: gate
+        env:
+          DB_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          ENC_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          if [ -z "${DB_URL:-}" ] || [ -z "${ENC_KEY:-}" ]; then
+            echo "::warning title=production-db-backup::Backup secrets are not configured. Owner action required (ops/BACKUP_AND_RECOVERY.md)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dump production database
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          DB_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+          docker run --rm -e DB_URL="$DB_URL" postgis/postgis:17-3.4 \
+            sh -c 'pg_dump --format=custom --no-owner --no-privileges --dbname="$DB_URL"' \
+            > "backup/khabir-prod-$STAMP.dump"
+          ls -l backup
+
+      - name: Verify dump readability
+        if: steps.gate.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/backup:/backup" postgis/postgis:17-3.4 \
+            sh -c "pg_restore --list /backup/khabir-prod-$STAMP.dump > /tmp/toc.txt && wc -l /tmp/toc.txt"
+
+      - name: Encrypt and checksum
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          ENC_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          openssl enc -aes-256-cbc -pbkdf2 -salt \
+            -in "backup/khabir-prod-$STAMP.dump" \
+            -out "backup/khabir-prod-$STAMP.dump.enc" \
+            -pass env:ENC_KEY
+          rm "backup/khabir-prod-$STAMP.dump"
+          (cd backup && sha256sum "khabir-prod-$STAMP.dump.enc" > "khabir-prod-$STAMP.dump.enc.sha256")
+          cat "backup/khabir-prod-$STAMP.dump.enc.sha256"
+
+      - name: Upload encrypted backup (14-day retention)
+        if: steps.gate.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: khabir-prod-backup-${{ env.STAMP }}
+          path: backup/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Record failure alert
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Production backup failure $(date -u +%Y-%m-%dT%H:%MZ)" \
+            --body "The daily production database backup failed.
+
+          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          Follow ops/BACKUP_AND_RECOVERY.md."

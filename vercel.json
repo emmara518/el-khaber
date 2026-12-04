@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm --filter @khabir/shared-types build && pnpm --filter @khabir/shared-validation build && pnpm --filter @khabir/api exec prisma generate && pnpm --filter @khabir/api build",
+  "functions": {
+    "api/v1/fn.js": {
+      "memory": 1024,
+      "maxDuration": 60,
+      "includeFiles": "apps/api/dist/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/v1/(.*)",
+      "destination": "/api/v1/fn?__path=$1"
+    }
+  ]
+}

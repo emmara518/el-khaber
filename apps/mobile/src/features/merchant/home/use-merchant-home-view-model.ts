@@ -5,7 +5,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { MockMerchantHomeDataSource } from './mock-merchant-home-data-source';
+import { toUserError } from '../../../lib/api-error';
+
+import { ApiMerchantHomeDataSource } from './api-merchant-home-data-source';
 
 import type { MerchantHomeViewModel } from './merchant-home-types';
 
@@ -29,7 +31,7 @@ export function useMerchantHomeViewModel(): MerchantHomeState {
   useEffect(() => {
     let cancelled = false;
     setState({ status: 'loading', data: null, error: null });
-    new MockMerchantHomeDataSource()
+    new ApiMerchantHomeDataSource()
       .getHome({ role: 'merchant' })
       .then((data) => {
         if (cancelled) return;
@@ -40,7 +42,7 @@ export function useMerchantHomeViewModel(): MerchantHomeState {
         setState({
           status: 'error',
           data: null,
-          error: err instanceof Error ? err : new Error(String(err)),
+          error: toUserError(err, 'تعذّر تحميل البيانات. حاول مرة أخرى.'),
         });
       });
     return () => {

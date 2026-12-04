@@ -1,57 +1,142 @@
-import { Controller, Get, HttpException, HttpStatus } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
-
+import { Controller, Get, HttpException, HttpStatus, Injectable } from '@nestjs/common';
 
 import { Public } from '../common/decorators';
-import { ApiEnvelopeError, ApiEnvelopeOk } from '../common/openapi/decorators';
+import { StructuredLogger } from '../common/structured-logger';
 import { PrismaService } from '../database/prisma.service';
 
-import type { ApiSuccess } from '@khabir/shared-types';
+import {
+  assessRequiredSchema,
+  assessRuntimeRole,
+  READINESS_SQL,
+  resolveReadinessStates,
+  type ReadinessSqlRow,
+} from './readiness';
+
+interface LivenessResponse {
+  status: 'ok';
+  service: string;
+}
+
+interface ReadinessResponse {
+  status: 'ready';
+  checks: {
+    database: 'ok';
+    migrations: 'ok';
+    schema: 'ok';
+  };
+}
 
 /**
- * Health endpoints. Both are public.
- *
- * GET /health   — liveness. Returns 200 as long as the process is running.
- *                 Process-only by design; it must NOT depend on the database.
- * GET /ready    — readiness. Verifies required dependencies (database)
- *                 and returns 200 only when the API can serve requests.
- *                 Returns 503 with a standard error envelope otherwise.
+ * Non-sensitive build identification. Deployment verification compares this
+ * commit with the intended release SHA; it never exposes configuration or
+ * secrets. Platform-provided variables are read in precedence order.
  */
-@ApiTags('health')
-@Controller()
-export class HealthController {
+interface VersionResponse {
+  status: 'ok';
+  version: string;
+  commit: string;
+}
+
+const COMMIT_ENV_KEYS = [
+  'GIT_COMMIT_SHA',
+  'RENDER_GIT_COMMIT',
+  'RAILWAY_GIT_COMMIT_SHA',
+  'VERCEL_GIT_COMMIT_SHA',
+] as const;
+
+function resolveCommit(): string {
+  for (const key of COMMIT_ENV_KEYS) {
+    const value = process.env[key]?.trim();
+    if (value !== undefined && /^[0-9a-f]{7,40}$/i.test(value)) {
+      return value.slice(0, 12).toLowerCase();
+    }
+  }
+  return 'unknown';
+}
+
+function resolveVersion(): string {
+  const value = process.env['APP_VERSION']?.trim();
+  return value !== undefined && value !== '' ? value : '0.0.1';
+}
+
+@Injectable()
+export class HealthService {
+  private readonly logger = new StructuredLogger(HealthService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
-  @Public()
-  @Get('health')
-  @ApiEnvelopeOk('HealthDto', 200, 'Liveness probe (process-level only).')
-  health(): ApiSuccess<{ status: 'ok'; service: 'api' }> {
-    return { data: { status: 'ok', service: 'api' } };
+  liveness(): LivenessResponse {
+    return { status: 'ok', service: 'api' };
   }
 
-  @Public()
-  @Get('ready')
-  @ApiEnvelopeOk('ReadyDto', 200, 'Readiness probe (dependencies verified).')
-  @ApiEnvelopeError(503, 'A required dependency is unavailable (canonical error envelope).')
-  async ready(): Promise<ApiSuccess<{ status: 'ready'; checks: { database: 'ok' } }>> {
-    if (!this.prisma.isConnected()) {
-      try {
-        await this.prisma.$queryRaw`SELECT 1`;
-        // Connection is now healthy.
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'database unreachable';
-        throw new HttpException(
-          {
-            error: {
-              code: 'INTERNAL_ERROR',
-              message: 'Service not ready',
-              fields: { database: message },
-            },
-          },
-          HttpStatus.SERVICE_UNAVAILABLE,
-        );
+  version(): VersionResponse {
+    return { status: 'ok', version: resolveVersion(), commit: resolveCommit() };
+  }
+
+
+  async readiness(): Promise<ReadinessResponse> {
+    try {
+      // ONE statement, every check, every call (see READINESS_SQL in
+      // ./readiness). Nothing is cached: a database that becomes
+      // unavailable, loses a required table, or carries an unfinished
+      // migration fails this call immediately — 'ready' can never go stale.
+      // The users count is the live readability proof for a critical
+      // migrated table (the role assessment rejects the zero-row RLS trap);
+      // its numeric value itself is not part of the contract.
+      const rows = await this.prisma.$queryRawUnsafe<ReadinessSqlRow[]>(READINESS_SQL);
+      const { pending, roleState, schemaState } = resolveReadinessStates(rows[0]);
+      void rows[0]?.usersCount;
+      if (pending !== 0) {
+        throw new Error(`database has ${String(pending)} unfinished migration(s)`);
       }
+      // The role assessment prevents a zero-row RLS trap from being
+      // reported as ready.
+      const roleProblem = assessRuntimeRole(roleState);
+      if (roleProblem !== null) {
+        throw new Error(roleProblem);
+      }
+      const schemaProblem = assessRequiredSchema(schemaState);
+      if (schemaProblem !== null) {
+        throw new Error(schemaProblem);
+      }
+      return {
+        status: 'ready',
+        checks: { database: 'ok', migrations: 'ok', schema: 'ok' },
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'database unreachable';
+      this.logger.error('readiness check failed', {
+        event: 'health.readiness.failed',
+        durationMs: 0,
+        detail,
+      });
+      throw new HttpException({ message: 'Service not ready' }, HttpStatus.SERVICE_UNAVAILABLE);
     }
-    return { data: { status: 'ready', checks: { database: 'ok' } } };
+  }
+}
+
+@Public()
+@Controller()
+export class HealthController {
+  constructor(private readonly healthService: HealthService) {}
+
+  @Get('health')
+  live(): { data: LivenessResponse } {
+    return { data: this.healthService.liveness() };
+  }
+
+  @Get('health/live')
+  liveAlias(): { data: LivenessResponse } {
+    return { data: this.healthService.liveness() };
+  }
+
+  @Get('ready')
+  ready(): Promise<{ data: ReadinessResponse }> {
+    return this.healthService.readiness().then((result) => ({ data: result }));
+  }
+
+  @Get('version')
+  version(): { data: VersionResponse } {
+    return { data: this.healthService.version() };
   }
 }

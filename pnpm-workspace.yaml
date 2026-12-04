@@ -2,13 +2,44 @@ packages:
   - "apps/*"
   - "packages/*"
 
+# Dependency overrides (pnpm >= 10 reads them from this file, not from
+# package.json — its `pnpm` field is ignored with a warning).
+overrides:
+  # GHSA-ghv9-86vm-4v8m (critical): cross-spawn command injection on Windows
+  # when spawning batch files. Vulnerable: <6.0.7 and >=7.0.0 <7.1.0.
+  'cross-spawn@<6.0.7': '6.0.7'
+  'cross-spawn@>=7.0.0 <7.1.0': '7.1.0'
+  # GHSA-37g9-w4hg-h9qr (high): ws memory exhaustion via unbounded automatic
+  # pong responses (reached through the expo/metro toolchain).
+  'ws@>=8.0.0 <8.23.0': '>=8.23.0'
+  'ws@>=7.0.0 <7.5.14': '>=7.5.14'
+  'ws@>=6.0.0 <6.2.7': '>=6.2.7'
+  # node-tar advisories (GHSA-7c32-79xj-j3jp, GHSA-ph3c-p786-j4rp, …): the
+  # entire 7.x line is affected as of 2026-12-02. Patched: 7.5.24+ / 8.0.2+.
+  # Consolidate on 8.0.2 (Node >=22 — the toolchain runs Node 24).
+  'tar@<8.0.2': '8.0.2'
+
+# Build scripts pnpm is allowed to run on install. Prisma needs its engine
+# download + client generation; argon2 is a native binding; @swc/core is
+# used by the Nest build. Without these, CI installs a broken tree (missing
+# generated Prisma client / native argon2) even though the lockfile is intact.
 onlyBuiltDependencies:
   - "@nestjs/core"
   - "@expo/cli"
+  - "@prisma/client"
+  - "@prisma/engines"
+  - "@swc/core"
+  - argon2
   - esbuild
+  - prisma
   - sharp
 allowBuilds:
   "@nestjs/core": true
   "@expo/cli": true
+  "@prisma/client": true
+  "@prisma/engines": true
+  "@swc/core": true
+  argon2: true
   esbuild: true
+  prisma: true
   sharp: true

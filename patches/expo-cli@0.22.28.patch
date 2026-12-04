@@ -1,0 +1,36 @@
+diff --git a/build/src/utils/tar.js b/build/src/utils/tar.js
+index 8bf12d8..2e9f888 100644
+--- a/build/src/utils/tar.js
++++ b/build/src/utils/tar.js
+@@ -14,7 +14,12 @@ function _spawnAsync() {
+     return data;
+ }
+ function _tar() {
+-    const data = /*#__PURE__*/ _interopRequireDefault(require("tar"));
++    const data = /*#__PURE__*/ (() => {
++        const tarModule = require("tar");
++        return tarModule && tarModule.default ? tarModule : {
++            default: tarModule
++        };
++    })();
+     _tar = function() {
+         return data;
+     };
+diff --git a/build/src/utils/npm.js b/build/src/utils/npm.js
+index b861322..0ac95d7 100644
+--- a/build/src/utils/npm.js
++++ b/build/src/utils/npm.js
+@@ -60,7 +60,12 @@ function _stream() {
+     return data;
+ }
+ function _tar() {
+-    const data = /*#__PURE__*/ _interopRequireDefault(require("tar"));
++    const data = /*#__PURE__*/ (() => {
++        const tarModule = require("tar");
++        return tarModule && tarModule.default ? tarModule : {
++            default: tarModule
++        };
++    })();
+     _tar = function() {
+         return data;
+     };

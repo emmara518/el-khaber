@@ -7,20 +7,24 @@
  */
 
 import { ERROR_CODE, type ApiError, type ErrorCode } from '@khabir/shared-types';
-import {
-  type ArgumentsHost,
-  Catch,
-  type ExceptionFilter,
-  HttpException,
-  Logger,
-} from '@nestjs/common';
+import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
+import { ThrottlerException } from '@nestjs/throttler';
 
 import { getConfig } from '../config/app.config';
 
 import { ApiException } from './errors';
-import { getRequestId } from './request-context';
+import { getRequestId, requestContext, REQUEST_ID_HEADER } from './request-context';
+import { StructuredLogger } from './structured-logger';
 
 import type { Request, Response } from 'express';
+
+/**
+ * Canonical 429 message for non-domain rate-limit rejections (Arabic-first,
+ * established envelope style — same register as LoginLockedException). Used
+ * for every non-ApiException 429 so the raw library text ("ThrottlerException:
+ * Too Many Requests") can never reach a client.
+ */
+const RATE_LIMITED_MESSAGE_AR = 'تم تجاوز الحد المسموح من الطلبات. حاول بعد قليل';
 
 interface ErrorLogEntry {
   ts: string;
@@ -30,11 +34,13 @@ interface ErrorLogEntry {
   path: string;
   status: number;
   code: ErrorCode;
+  durationMs: number;
+  message: string;
 }
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
-  private readonly logger = new Logger(ApiExceptionFilter.name);
+  private readonly logger = new StructuredLogger(ApiExceptionFilter.name);
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
@@ -53,11 +59,32 @@ export class ApiExceptionFilter implements ExceptionFilter {
       code = exception.code;
       message = exception.message;
       fields = exception.fields;
+    } else if (exception instanceof ThrottlerException) {
+      // Rate-limit defect (perf-remediation P1): the general-budget
+      // ThrottlerException used to fall through the generic HttpException
+      // branch, whose string-body path left `code` at INTERNAL_ERROR and
+      // surfaced the raw library text ("ThrottlerException: Too Many
+      // Requests"). It now maps to the canonical envelope: HTTP 429,
+      // code RATE_LIMITED, Arabic message, no library text. The guard has
+      // already written the Retry-After response header BEFORE throwing
+      // (ThrottlerGuard.throwThrottlingException), so this branch must not
+      // clear or overwrite it — the header survives the mapping untouched.
+      status = exception.getStatus();
+      code = ERROR_CODE.RATE_LIMITED;
+      message = RATE_LIMITED_MESSAGE_AR;
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const body = exception.getResponse();
       if (typeof body === 'string') {
-        message = body;
+        // Author-supplied HttpException text is safe to surface, EXCEPT for
+        // 429s: a non-ApiException 429 is a rate-limit family error, so emit
+        // the canonical Arabic message and never leak the raw body text.
+        message = status === 429 ? RATE_LIMITED_MESSAGE_AR : body;
+        // A string-body HttpException previously kept the default
+        // INTERNAL_ERROR code regardless of its status. Map the status like
+        // the object-body path does so e.g. a raw 404 no longer reports
+        // code INTERNAL_ERROR.
+        code = mapStatusToCode(status);
       } else if (body && typeof body === 'object') {
         const obj = body as Record<string, unknown>;
         const m = obj['message'];
@@ -78,12 +105,31 @@ export class ApiExceptionFilter implements ExceptionFilter {
       message = 'Internal server error';
     }
 
-    this.log(req, status, code, stack);
+    const requestId = getRequestId() ?? req.requestId;
+    const store = requestContext.getStore();
+    const durationMs = store ? Date.now() - store.startedAt : 0;
 
+    this.log(req, status, code, durationMs, stack);
+
+    if (requestId !== undefined) {
+      res.setHeader(REQUEST_ID_HEADER, requestId);
+    }
+    // Honest rate-limit signaling (F-1): when the domain error carries a
+    // retry hint, surface it as a standard Retry-After response header.
+    // It is deliberately NOT part of the JSON envelope.
+    if (
+      exception instanceof ApiException &&
+      exception.retryAfterSeconds !== undefined &&
+      Number.isFinite(exception.retryAfterSeconds) &&
+      exception.retryAfterSeconds > 0
+    ) {
+      res.setHeader('Retry-After', String(Math.ceil(exception.retryAfterSeconds)));
+    }
     const body: ApiError = {
       error: {
         code,
         message,
+        requestId,
         ...(fields !== undefined ? { fields } : {}),
       },
     };
@@ -97,7 +143,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
    * correlated log line. Path excludes the query string; bodies, headers,
    * and tokens are never logged. Unhandled 5xx additionally log the stack.
    */
-  private log(req: Request, status: number, code: ErrorCode, stack?: string): void {
+  private log(req: Request, status: number, code: ErrorCode, durationMs: number, stack?: string): void {
     const entry: ErrorLogEntry = {
       ts: new Date().toISOString(),
       level: status >= 500 ? 'error' : 'warn',
@@ -106,14 +152,37 @@ export class ApiExceptionFilter implements ExceptionFilter {
       path: req.path,
       status,
       code,
+      durationMs,
+      message: req.method + ' ' + req.path + ' -> ' + status,
     };
     const line = JSON.stringify(entry);
     if (status >= 500 && stack !== undefined) {
-      this.logger.error(`${line} — ${stack}`);
+      this.logger.error(line + ' — ' + stack, {
+        event: 'http.error',
+        durationMs,
+        status,
+        code,
+        method: req.method,
+        path: req.path,
+      });
     } else if (status >= 500) {
-      this.logger.error(line);
+      this.logger.error(line, {
+        event: 'http.error',
+        durationMs,
+        status,
+        code,
+        method: req.method,
+        path: req.path,
+      });
     } else {
-      this.logger.warn(line);
+      this.logger.warn(line, {
+        event: 'http.error',
+        durationMs,
+        status,
+        code,
+        method: req.method,
+        path: req.path,
+      });
     }
   }
 }
@@ -132,6 +201,8 @@ function mapStatusToCode(status: number): ErrorCode {
       return ERROR_CODE.CONFLICT;
     case 429:
       return ERROR_CODE.RATE_LIMITED;
+    case 503:
+      return ERROR_CODE.SERVICE_UNAVAILABLE;
     default:
       return ERROR_CODE.INTERNAL_ERROR;
   }

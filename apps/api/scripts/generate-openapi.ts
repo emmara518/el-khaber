@@ -27,21 +27,21 @@ process.env['API_GLOBAL_PREFIX'] = process.env['API_GLOBAL_PREFIX'] ?? 'api/v1';
 process.env['CORS_ORIGINS'] = process.env['CORS_ORIGINS'] ?? '';
 process.env['DATABASE_URL'] = process.env['DATABASE_URL'] ?? 'postgresql://placeholder/placeholder';
 process.env['DIRECT_URL'] = process.env['DIRECT_URL'] ?? 'postgresql://placeholder/placeholder';
+process.env['OPENAPI_GENERATION'] = '1';
 process.env['JWT_ACCESS_SECRET'] =
   process.env['JWT_ACCESS_SECRET'] ?? 'openapi-generation-placeholder-secret';
-process.env['ADMIN_JWT_ACCESS_SECRET'] =
-  process.env['ADMIN_JWT_ACCESS_SECRET'] ?? 'openapi-generation-placeholder-admin-secret';
+  process.env['ADMIN_JWT_ACCESS_SECRET'] =
+    process.env['ADMIN_JWT_ACCESS_SECRET'] ?? 'openapi-generation-placeholder-admin-secret';
 
 // apps/api/scripts → apps/api → apps → repo root
 const REPO_ROOT = join(__dirname, '..', '..', '..');
 const OUTPUT_PATH = join(REPO_ROOT, 'docs', 'api', 'openapi.yaml');
 
-async function main(): Promise<void> {
-  const [{ NestFactory }, { SwaggerModule }, { dump: dumpYaml }, { AppModule }, { getConfig }, { CONTRACT_SCHEMAS }] =
+export async function buildOpenApiDocument(): Promise<Record<string, unknown>> {
+  const [{ NestFactory }, { SwaggerModule }, { AppModule }, { getConfig }, { CONTRACT_SCHEMAS }] =
     await Promise.all([
       import('@nestjs/core'),
       import('@nestjs/swagger'),
-      import('js-yaml'),
       import('../src/app.module'),
       import('../src/config/app.config'),
       import('../src/common/openapi/contract-schemas'),
@@ -71,6 +71,12 @@ async function main(): Promise<void> {
 
   await app.close();
 
+  return document as unknown as Record<string, unknown>;
+}
+
+export async function main(): Promise<void> {
+  const { dump: dumpYaml } = await import('js-yaml');
+  const document = await buildOpenApiDocument();
   const yaml = dumpYaml(document, {
     sortKeys: true,
     lineWidth: 120,
@@ -82,7 +88,12 @@ async function main(): Promise<void> {
   console.log(`[gen:openapi] wrote ${OUTPUT_PATH} (${String(yaml.length)} bytes)`);
 }
 
-main().catch((error: unknown) => {
-  console.error('[gen:openapi] failed', error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error: unknown) => {
+    console.error('[gen:openapi] failed', error);
+    if (error instanceof Error) {
+      console.error('[gen:openapi] stack:', error.stack);
+    }
+    process.exitCode = 1;
+  });
+}

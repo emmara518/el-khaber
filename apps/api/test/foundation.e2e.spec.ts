@@ -1,4 +1,4 @@
-/**
+﻿/**
  * End-to-end tests for the API foundation (Task 10C):
  *   - request-ID middleware (generation, sanitization, response header)
  *   - PATCH /me (contact-field updates with strict authorization)
@@ -22,6 +22,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AppModule } from '../dist/app.module';
 import { getConfig } from '../dist/config/app.config';
 
+import { loginAdminMfaForFake, testAdminMfaFields } from './admin-mfa-test-util';
 import { createFakePrisma, type FakePrismaClient } from './fake-prisma';
 
 import type { INestApplication } from '@nestjs/common';
@@ -132,9 +133,10 @@ describe('api foundation e2e', () => {
       expect(echoed).toMatch(/^[0-9a-f-]{36}$/u);
     });
 
-    it('does not echo the request id inside the error envelope (contract unchanged)', async () => {
+    it('includes the request id inside the error envelope (observability contract)', async () => {
       const res = await request(app.getHttpServer()).get('/api/v1/me').expect(401);
-      expect(res.body.error).not.toHaveProperty('requestId');
+      expect(res.body.error).toHaveProperty('requestId');
+      expect(res.body.error.requestId).toMatch(/^[0-9a-f-]{36}$/u);
       expect(res.body.error.code).toBe('AUTH_REQUIRED');
     });
   });
@@ -145,9 +147,11 @@ describe('api foundation e2e', () => {
       const res = await request(app.getHttpServer())
         .patch('/api/v1/me')
         .set('Authorization', `Bearer ${session.accessToken}`)
-        .send({ email: 'me1-new@example.com' })
+        .send({ email: 'me1-new@example.com', current_password: 'sup3rsecretP4ss' })
         .expect(200);
-      expect(res.body.data.email).toBe('me1-new@example.com');
+      expect(res.body.data.email).toBe('me1@example.com');
+      expect(res.body.data.pendingEmail).toBe('me1-new@example.com');
+      expect(res.body.data.emailChangePending).toBe(true);
       expect(res.body.data.emailVerified).toBe(false);
     });
 
@@ -156,7 +160,7 @@ describe('api foundation e2e', () => {
       const res = await request(app.getHttpServer())
         .patch('/api/v1/me')
         .set('Authorization', `Bearer ${session.accessToken}`)
-        .send({ phone: '+201222222222' })
+        .send({ phone: '+201222222222', current_password: 'sup3rsecretP4ss' })
         .expect(200);
       expect(res.body.data.phone).toBe('+201222222222');
       expect(res.body.data.phoneVerified).toBe(false);
@@ -177,7 +181,7 @@ describe('api foundation e2e', () => {
       const res = await request(app.getHttpServer())
         .patch('/api/v1/me')
         .set('Authorization', `Bearer ${session.accessToken}`)
-        .send({ email: 'me3-new@example.com', role: 'merchant', status: 'suspended', phoneVerified: true })
+        .send({ email: 'me3-new@example.com', current_password: 'sup3rsecretP4ss', role: 'merchant', status: 'suspended', phoneVerified: true })
         .expect(200);
       expect(res.body.data.role).toBe('customer');
       expect(res.body.data.status).toBe('active');
@@ -190,7 +194,7 @@ describe('api foundation e2e', () => {
       const res = await request(app.getHttpServer())
         .patch('/api/v1/me')
         .set('Authorization', `Bearer ${session.accessToken}`)
-        .send({ phone: '+201333333333' });
+        .send({ phone: '+201333333333', current_password: 'sup3rsecretP4ss' });
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('CONFLICT');
     });
@@ -203,6 +207,38 @@ describe('api foundation e2e', () => {
         .send({ email: 'me5@example.com' })
         .expect(200);
       expect(res.body.data.email).toBe('me5@example.com');
+    });
+
+    it('canonicalizes a local Egyptian phone variant on write (WP-1B)', async () => {
+      const session = await registerUser(app, { email: 'me-canon@example.com' });
+      const res = await request(app.getHttpServer())
+        .patch('/api/v1/me')
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send({ phone: '01099998888', current_password: 'sup3rsecretP4ss' })
+        .expect(200);
+      expect(res.body.data.phone).toBe('+201099998888');
+      expect(res.body.data.phoneVerified).toBe(false);
+    });
+
+    it('treats a different variant of the same number as unchanged (no reset, no clash)', async () => {
+      const session = await registerUser(app, { phone: '+201444444444' });
+      const res = await request(app.getHttpServer())
+        .patch('/api/v1/me')
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send({ phone: '01444444444' })
+        .expect(200);
+      expect(res.body.data.phone).toBe('+201444444444');
+    });
+
+    it('rejects a variant of a number already used by another account (409 CONFLICT)', async () => {
+      await registerUser(app, { phone: '+201333333333' });
+      const session = await registerUser(app, { email: 'me-variant-clash@example.com' });
+      const res = await request(app.getHttpServer())
+        .patch('/api/v1/me')
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send({ phone: '01333333333', current_password: 'sup3rsecretP4ss' });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('CONFLICT');
     });
 
     it('requires authentication', async () => {
@@ -222,20 +258,30 @@ describe('api foundation e2e', () => {
         passwordHash: await hashPassword(PASSWORD),
         role: 'super_admin',
         status: 'active',
+        ...testAdminMfaFields(),
         lastLoginAt: null,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
     }
 
-    it('POST /admin/auth/login issues an admin session', async () => {
+    it('POST /admin/auth/login issues an MFA challenge, not a session', async () => {
       await seedAdmin('admin@khabir.test');
       const res = await request(app.getHttpServer())
         .post('/api/v1/admin/auth/login')
         .send({ email: 'admin@khabir.test', password: PASSWORD })
         .expect(200);
-      expect(res.body.data.accessToken).toBeTypeOf('string');
-      expect(res.body.data.refreshToken).toBeTypeOf('string');
+      expect(res.body.data.mfaRequired).toBe(true);
+      expect(res.body.data.challengeToken).toBeTypeOf('string');
+      expect(res.body.data.accessToken).toBeUndefined();
+      const session = await loginAdminMfaForFake(
+        app,
+        prisma,
+        'admin@khabir.test',
+        PASSWORD,
+      );
+      expect(session.accessToken).toBeTypeOf('string');
+      expect(session.refreshToken).toBeTypeOf('string');
     });
 
     it('POST /admin/auth/login rejects invalid credentials', async () => {
@@ -249,31 +295,25 @@ describe('api foundation e2e', () => {
 
     it('POST /admin/auth/refresh rotates the admin session', async () => {
       await seedAdmin('admin3@khabir.test');
-      const login = await request(app.getHttpServer())
-        .post('/api/v1/admin/auth/login')
-        .send({ email: 'admin3@khabir.test', password: PASSWORD })
-        .expect(200);
+      const login = await loginAdminMfaForFake(app, prisma, 'admin3@khabir.test', PASSWORD);
       const res = await request(app.getHttpServer())
         .post('/api/v1/admin/auth/refresh')
-        .send({ refreshToken: login.body.data.refreshToken })
+        .send({ refreshToken: login.refreshToken })
         .expect(200);
       expect(res.body.data.accessToken).toBeTypeOf('string');
       // Replay of the rotated token must fail.
       const replay = await request(app.getHttpServer())
         .post('/api/v1/admin/auth/refresh')
-        .send({ refreshToken: login.body.data.refreshToken });
+        .send({ refreshToken: login.refreshToken });
       expect(replay.status).toBe(401);
     });
 
     it('GET /admin/me returns the admin identity', async () => {
       await seedAdmin('admin4@khabir.test');
-      const login = await request(app.getHttpServer())
-        .post('/api/v1/admin/auth/login')
-        .send({ email: 'admin4@khabir.test', password: PASSWORD })
-        .expect(200);
+      const login = await loginAdminMfaForFake(app, prisma, 'admin4@khabir.test', PASSWORD);
       const res = await request(app.getHttpServer())
         .get('/api/v1/admin/me')
-        .set('Authorization', `Bearer ${login.body.data.accessToken}`)
+        .set('Authorization', `Bearer ${login.accessToken}`)
         .expect(200);
       expect(res.body.data.email).toBe('admin4@khabir.test');
     });
@@ -289,17 +329,14 @@ describe('api foundation e2e', () => {
 
     it('POST /admin/auth/logout revokes the admin refresh family', async () => {
       await seedAdmin('admin5@khabir.test');
-      const login = await request(app.getHttpServer())
-        .post('/api/v1/admin/auth/login')
-        .send({ email: 'admin5@khabir.test', password: PASSWORD })
-        .expect(200);
+      const login = await loginAdminMfaForFake(app, prisma, 'admin5@khabir.test', PASSWORD);
       await request(app.getHttpServer())
         .post('/api/v1/admin/auth/logout')
-        .send({ refreshToken: login.body.data.refreshToken })
+        .send({ refreshToken: login.refreshToken })
         .expect(204);
       const replay = await request(app.getHttpServer())
         .post('/api/v1/admin/auth/refresh')
-        .send({ refreshToken: login.body.data.refreshToken });
+        .send({ refreshToken: login.refreshToken });
       expect(replay.status).toBe(401);
     });
   });
@@ -310,9 +347,48 @@ describe('api foundation e2e', () => {
       expect(res.body.data).toEqual({ status: 'ok', service: 'api' });
     });
 
+    it('GET /health/live returns process liveness', async () => {
+      const res = await request(app.getHttpServer()).get('/api/v1/health/live').expect(200);
+      expect(res.body.data).toEqual({ status: 'ok', service: 'api' });
+    });
+
     it('GET /ready verifies the database dependency', async () => {
       const res = await request(app.getHttpServer()).get('/api/v1/ready').expect(200);
-      expect(res.body.data).toEqual({ status: 'ready', checks: { database: 'ok' } });
+      expect(res.body.data).toEqual({
+        status: 'ready',
+        checks: { database: 'ok', migrations: 'ok', schema: 'ok' },
+      });
+    });
+
+    it('GET /ready returns 503 when database is unavailable', async () => {
+      // Readiness executes its merged single-roundtrip statement via
+      // $queryRawUnsafe (READINESS_SQL); patch THAT method (and $queryRaw
+      // defensively) to simulate the unreachable database.
+      const originalQueryRaw = prisma.$queryRaw;
+      const originalQueryRawUnsafe = prisma.$queryRawUnsafe;
+      const refuse = () => Promise.reject(new Error('connection refused'));
+      prisma.$queryRaw = refuse as never;
+      prisma.$queryRawUnsafe = refuse as never;
+      try {
+        const res = await request(app.getHttpServer()).get('/api/v1/ready').expect(503);
+        expect(res.body.error.code).toBe('SERVICE_UNAVAILABLE');
+        expect(res.body.error.message).toBe('Service not ready');
+        expect(res.body.error.requestId).toMatch(/^[0-9a-f-]{36}$/u);
+      } finally {
+        prisma.$queryRaw = originalQueryRaw;
+        prisma.$queryRawUnsafe = originalQueryRawUnsafe;
+      }
+    });
+
+    it('GET /health returns 200 even when database is unavailable', async () => {
+      const originalQueryRaw = prisma.$queryRaw;
+      prisma.$queryRaw = () => Promise.reject(new Error('connection refused'));
+      try {
+        const res = await request(app.getHttpServer()).get('/api/v1/health').expect(200);
+        expect(res.body.data).toEqual({ status: 'ok', service: 'api' });
+      } finally {
+        prisma.$queryRaw = originalQueryRaw;
+      }
     });
   });
 
@@ -329,10 +405,11 @@ describe('api foundation e2e', () => {
         },
       });
 
-      const paths = Object.keys(document.paths).sort();
+      const paths = Object.keys(document.paths);
       const expected = [
         '/api/v1/admin/auth/login',
         '/api/v1/admin/auth/logout',
+        '/api/v1/admin/auth/mfa/verify',
         '/api/v1/admin/auth/refresh',
         '/api/v1/admin/me',
         '/api/v1/auth/forgot-password',
@@ -345,7 +422,10 @@ describe('api foundation e2e', () => {
         '/api/v1/me',
         '/api/v1/ready',
       ];
-      expect(paths).toEqual(expected);
+      // Containment (not exact equality): later domain tasks add routes.
+      for (const p of expected) {
+        expect(paths).toContain(p);
+      }
 
       // PATCH /me is represented alongside GET /me.
       expect(Object.keys(document.paths['/api/v1/me'])).toEqual(expect.arrayContaining(['get', 'patch']));
@@ -365,3 +445,5 @@ describe('api foundation e2e', () => {
     });
   });
 });
+
+

@@ -12,7 +12,7 @@
 
 import type { Role } from '@khabir/shared-types';
 
-export type AuthStatus = 'unknown' | 'anonymous' | 'authenticated';
+export type AuthStatus = 'unknown' | 'anonymous' | 'pendingVerification' | 'authenticated';
 
 /** Group segment (without parentheses) that owns the current route. */
 export type RouteGroup = 'customer' | 'technician' | 'merchant' | 'public';
@@ -68,10 +68,17 @@ export function resolveRouteForSession(
   currentGroup: RouteGroup,
 ): string | null {
   if (session.status === 'unknown') {
-    return currentGroup === 'public' ? null : '/';
+    // Bootstrap in flight: never navigate away. Staying preserves any
+    // role-specific deep link (e.g. browser refresh on /orders) — once
+    // the session resolves, the guard re-evaluates in place: anonymous
+    // users fall to /login and wrong-role users fall to the role home.
+    return null;
   }
   if (session.status === 'anonymous') {
     return currentGroup === 'public' ? null : '/login';
+  }
+  if (session.status === 'pendingVerification') {
+    return '/verify-email-pending';
   }
   const group = getGroupForRole(session.role);
   if (group === null) {
